@@ -83,6 +83,8 @@ interface LoadedSpaceAssets {
   spacecraftTemplate: Group | null;
   earthDayTex: Texture | null;
   earthNightTex: Texture | null;
+  earthNormalTex: Texture | null;
+  earthSpecularTex: Texture | null;
   earthCloudsTex: Texture | null;
   marsTex: Texture | null;
   sunTex: Texture | null;
@@ -173,6 +175,7 @@ async function loadSpaceAssets(): Promise<LoadedSpaceAssets> {
         (tex) => {
           if (srgb) tex.colorSpace = SRGBColorSpace;
           tex.wrapS = RepeatWrapping;
+          tex.anisotropy = 8;
           resolve(tex);
         },
         undefined,
@@ -190,21 +193,34 @@ async function loadSpaceAssets(): Promise<LoadedSpaceAssets> {
       );
     });
 
-  const [spacecraftTemplate, earthDayTex, earthNightTex, earthCloudsTex, marsTex, sunTex, skyTex] =
-    await Promise.all([
-      loadGlb("/models/spacecraft.glb"),
-      loadTex("/textures/earth_day.jpg", true),
-      loadTex("/textures/earth_night.jpg", true),
-      loadTex("/textures/earth_clouds.jpg", false),
-      loadTex("/textures/mars_albedo.jpg", true),
-      loadTex("/textures/sun_photosphere.jpg", true),
-      loadTex("/textures/milky_way_sky.jpg", true),
-    ]);
+  const [
+    spacecraftTemplate,
+    earthDayTex,
+    earthNightTex,
+    earthNormalTex,
+    earthSpecularTex,
+    earthCloudsTex,
+    marsTex,
+    sunTex,
+    skyTex,
+  ] = await Promise.all([
+    loadGlb("/models/nasa_mro.glb"),
+    loadTex("/textures/earth_day.jpg", true),
+    loadTex("/textures/earth_night.jpg", true),
+    loadTex("/textures/earth_normal.jpg", false),
+    loadTex("/textures/earth_specular.jpg", false),
+    loadTex("/textures/earth_clouds.png", true),
+    loadTex("/textures/mars_albedo.jpg", true),
+    loadTex("/textures/sun_photosphere.jpg", true),
+    loadTex("/textures/milky_way_sky.png", true),
+  ]);
 
   return {
     spacecraftTemplate,
     earthDayTex,
     earthNightTex,
+    earthNormalTex,
+    earthSpecularTex,
     earthCloudsTex,
     marsTex,
     sunTex,
@@ -487,18 +503,47 @@ export class OrbitsStageController {
     withGraticule: boolean,
   ): void {
     const earthMat = new MeshBasicNodeMaterial();
-    const sunDir = TSL.vec3(0.75, 0.34, 0.56).normalize();
+    const sunDir = TSL.vec3(0.76, 0.32, 0.56).normalize();
     const nDotL = TSL.dot(TSL.normalWorld, sunDir);
-    const dayFactor = TSL.smoothstep(-0.14, 0.25, nDotL);
-    const nightFactor = TSL.smoothstep(0.1, -0.25, nDotL);
+    const dayFactor = TSL.smoothstep(-0.14, 0.22, nDotL);
+    const nightFactor = TSL.smoothstep(0.08, -0.22, nDotL);
+    const twilightBand = TSL.smoothstep(-0.16, 0.02, nDotL).mul(TSL.smoothstep(0.24, -0.02, nDotL));
 
     if (this.assets.earthDayTex) {
       const daySample = TSL.texture(this.assets.earthDayTex, TSL.uv());
       const nightSample = this.assets.earthNightTex
-        ? TSL.texture(this.assets.earthNightTex, TSL.uv()).mul(isDark ? 1.85 : 0.45)
+        ? TSL.texture(this.assets.earthNightTex, TSL.uv()).mul(isDark ? 2.25 : 0.4)
         : TSL.color(0x091322);
-      const shadedDay = daySample.mul(dayFactor.mul(0.95).add(isDark ? 0.14 : 0.36));
-      earthMat.colorNode = shadedDay.add(nightSample.mul(nightFactor));
+
+      // Subtle topographic relief contrast from 2K NASA normal map
+      const reliefBoost = this.assets.earthNormalTex
+        ? TSL.texture(this.assets.earthNormalTex, TSL.uv()).r.sub(0.5).mul(0.32).add(1.0)
+        : TSL.float(1.0);
+
+      // Physical Blinn-Phong solar glint masked strictly onto ocean surfaces
+      const halfVec = sunDir.add(TSL.positionViewDirection).normalize();
+      const specAngle = TSL.max(0.0, TSL.dot(TSL.normalWorld, halfVec));
+      const oceanMask = this.assets.earthSpecularTex
+        ? TSL.texture(this.assets.earthSpecularTex, TSL.uv()).r
+        : TSL.float(0.0);
+      const oceanGlint = TSL.color(0xfff4e0)
+        .mul(TSL.pow(specAngle, 42.0))
+        .mul(oceanMask)
+        .mul(dayFactor)
+        .mul(isDark ? 0.92 : 0.45);
+
+      const twilightGlow = TSL.color(0xff6b2b)
+        .mul(twilightBand)
+        .mul(isDark ? 0.28 : 0.12);
+
+      const shadedDay = daySample
+        .mul(reliefBoost)
+        .mul(dayFactor.mul(0.98).add(isDark ? 0.09 : 0.34));
+
+      earthMat.colorNode = shadedDay
+        .add(oceanGlint)
+        .add(twilightGlow)
+        .add(nightSample.mul(nightFactor));
     } else {
       const pLoc = TSL.positionLocal;
       const continentNoise = TSL.sin(pLoc.x.mul(7.2))
@@ -508,24 +553,25 @@ export class OrbitsStageController {
       const surfaceCol = TSL.mix(TSL.color(0x061b34), TSL.color(0x1f5c3e), isLand);
       earthMat.colorNode = surfaceCol.mul(dayFactor.mul(0.92).add(0.24));
     }
-    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit, 64, 48), earthMat));
+    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit, 96, 64), earthMat));
 
+    // Day-lit satellite cloud shell (transparent PNG shaded dark on night hemisphere)
     if (this.assets.earthCloudsTex) {
-      const cloudsMat = new MeshBasicMaterial({
-        map: this.assets.earthCloudsTex,
-        transparent: true,
-        opacity: isDark ? 0.48 : 0.32,
-        blending: AdditiveBlending,
-        depthWrite: false,
-      });
-      const clouds = new Mesh(new SphereGeometry(earthRadiusUnit * 1.015, 56, 36), cloudsMat);
+      const cloudNodeMat = new MeshBasicNodeMaterial();
+      const cloudTex = TSL.texture(this.assets.earthCloudsTex, TSL.uv());
+      const cloudLit = TSL.smoothstep(-0.18, 0.26, TSL.dot(TSL.normalWorld, sunDir));
+      cloudNodeMat.colorNode = cloudTex.rgb.mul(cloudLit.mul(0.92).add(isDark ? 0.08 : 0.32));
+      cloudNodeMat.opacityNode = cloudTex.a.mul(isDark ? 0.78 : 0.52);
+      cloudNodeMat.transparent = true;
+      cloudNodeMat.depthWrite = false;
+      const clouds = new Mesh(new SphereGeometry(earthRadiusUnit * 1.011, 72, 48), cloudNodeMat);
       this.cloudShellMesh = clouds;
       this.dynamicGroup.add(clouds);
     }
 
     if (withGraticule) {
       const graticuleGeo = new WireframeGeometry(
-        new SphereGeometry(earthRadiusUnit * 1.008, 18, 12),
+        new SphereGeometry(earthRadiusUnit * 1.006, 18, 12),
       );
       this.dynamicGroup.add(
         new LineSegments(
@@ -533,21 +579,33 @@ export class OrbitsStageController {
           new LineBasicMaterial({
             color: isDark ? 0x5ef2e6 : 0x0b7b72,
             transparent: true,
-            opacity: 0.1,
+            opacity: 0.08,
           }),
         ),
       );
     }
 
-    // Rayleigh atmospheric blue limb halo
-    const atmoMat = new MeshBasicNodeMaterial();
-    const atmoFresnel = TSL.float(1.0).sub(TSL.abs(TSL.normalView.dot(TSL.positionViewDirection)));
-    atmoMat.colorNode = TSL.color(0x4cc2ff);
-    atmoMat.opacityNode = TSL.pow(atmoFresnel, 2.7).mul(isDark ? 0.92 : 0.45);
-    atmoMat.transparent = true;
-    atmoMat.depthWrite = false;
-    atmoMat.blending = AdditiveBlending;
-    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit * 1.062, 48, 32), atmoMat));
+    // Dual-layer Rayleigh atmospheric blue horizon limb scatter
+    for (const [shellScale, colHex, power, op] of [
+      [1.036, 0x60d2ff, 3.4, isDark ? 0.92 : 0.44],
+      [1.078, 0x2a88ff, 2.2, isDark ? 0.56 : 0.24],
+    ] as const) {
+      const atmoMat = new MeshBasicNodeMaterial();
+      const atmoFresnel = TSL.float(1.0).sub(
+        TSL.abs(TSL.normalView.dot(TSL.positionViewDirection)),
+      );
+      const sunSideBoost = TSL.smoothstep(-0.35, 0.55, TSL.dot(TSL.normalWorld, sunDir))
+        .mul(0.65)
+        .add(0.35);
+      atmoMat.colorNode = TSL.color(colHex);
+      atmoMat.opacityNode = TSL.pow(atmoFresnel, power).mul(op).mul(sunSideBoost);
+      atmoMat.transparent = true;
+      atmoMat.depthWrite = false;
+      atmoMat.blending = AdditiveBlending;
+      this.dynamicGroup.add(
+        new Mesh(new SphereGeometry(earthRadiusUnit * shellScale, 64, 48), atmoMat),
+      );
+    }
   }
 
   updateScene(data: StageSceneUpdate): void {
@@ -677,7 +735,7 @@ export class OrbitsStageController {
     this.animSpeeds = speeds;
     this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
     this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
-    this.spawnSpacecraft(lineCol, 0.095);
+    this.spawnSpacecraft(lineCol, 0.62);
 
     this.staticAnchors = [
       {
@@ -831,7 +889,7 @@ export class OrbitsStageController {
       this.animSpeeds = speeds;
       this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
       this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
-      this.spawnSpacecraft(colors.cyanColor, 0.085);
+      this.spawnSpacecraft(colors.cyanColor, 0.56);
     }
 
     // 5. Textured Earth and Mars nodes seated on their orbits
@@ -839,24 +897,35 @@ export class OrbitsStageController {
     const marsY = data.showGravityWell ? wellHeight(r2Unit) : 0;
 
     const earthNode = new Mesh(
-      new SphereGeometry(0.068, 28, 20),
+      new SphereGeometry(0.072, 48, 32),
       new MeshStandardMaterial({
         map: this.assets.earthDayTex ?? undefined,
+        normalMap: this.assets.earthNormalTex ?? undefined,
         color: this.assets.earthDayTex ? 0xffffff : colors.cyanColor,
-        roughness: 0.45,
+        roughness: 0.42,
       }),
     );
     earthNode.position.set(r1Unit, earthY, 0);
 
     const marsNode = new Mesh(
-      new SphereGeometry(0.056, 28, 20),
+      new SphereGeometry(0.06, 48, 32),
       new MeshStandardMaterial({
         map: this.assets.marsTex ?? undefined,
         color: this.assets.marsTex ? 0xffffff : colors.vermilionColor,
-        roughness: 0.72,
+        roughness: 0.78,
       }),
     );
     marsNode.position.set(-r2Unit, marsY, 0);
+    const marsAtmoMat = new MeshBasicNodeMaterial();
+    const marsFres = TSL.float(1.0).sub(TSL.abs(TSL.normalView.dot(TSL.positionViewDirection)));
+    marsAtmoMat.colorNode = TSL.color(0xe88b5a);
+    marsAtmoMat.opacityNode = TSL.pow(marsFres, 2.6).mul(data.isDark ? 0.72 : 0.35);
+    marsAtmoMat.transparent = true;
+    marsAtmoMat.depthWrite = false;
+    marsAtmoMat.blending = AdditiveBlending;
+    const marsAtmo = new Mesh(new SphereGeometry(0.066, 32, 24), marsAtmoMat);
+    marsAtmo.position.copy(marsNode.position);
+    this.dynamicGroup.add(marsAtmo);
 
     const burn1Halo = new Mesh(
       new RingGeometry(0.085, 0.11, 32),
@@ -1072,15 +1141,16 @@ export class OrbitsStageController {
       this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
       this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
       this.animCov = data.covEllipses ? new Float32Array(data.covEllipses) : null;
-      this.spawnSpacecraft(trackCol, 0.08);
+      this.spawnSpacecraft(trackCol, 0.54);
     }
   }
 
-  private spawnSpacecraft(color: number, glbScale: number): void {
+  private spawnSpacecraft(color: number, targetSpan: number): void {
     const group = new Group();
     if (this.assets.spacecraftTemplate) {
       const model = this.assets.spacecraftTemplate.clone(true);
-      model.scale.setScalar(glbScale);
+      // NASA MRO CAD spans 13.18 native units; normalize smoothly to target world span
+      model.scale.setScalar(targetSpan / 13.18);
       group.add(model);
     } else {
       const core = new Mesh(
@@ -1095,11 +1165,11 @@ export class OrbitsStageController {
       group.add(core);
     }
     const beaconHalo = new Mesh(
-      new SphereGeometry(0.068, 16, 12),
+      new SphereGeometry(0.032, 16, 12),
       new MeshBasicMaterial({
         color,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.14,
         blending: AdditiveBlending,
         depthWrite: false,
       }),
@@ -1346,6 +1416,8 @@ export class OrbitsStageController {
     disposeGroupContents(this.worldGroup);
     this.assets.earthDayTex?.dispose();
     this.assets.earthNightTex?.dispose();
+    this.assets.earthNormalTex?.dispose();
+    this.assets.earthSpecularTex?.dispose();
     this.assets.earthCloudsTex?.dispose();
     this.assets.marsTex?.dispose();
     this.assets.sunTex?.dispose();
