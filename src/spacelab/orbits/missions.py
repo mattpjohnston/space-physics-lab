@@ -211,14 +211,14 @@ def evaluate_noisy_orbit_ekf_mission(
         sources=ORBITS_SOURCES,
         cross_lab_links=[
             CrossLabLink(
-                target_project="f1-strategy-engine",
+                target_project="f1-strategy-lab",
                 topic_slug="ch2-pace",
                 label="Linear Kalman Tyre-Wear & Fuel-Burn Filter (M1-v2)",
                 why_visit=(
                     "Compare nonlinear orbital EKF + gravity-gradient Jacobians against "
                     "linear online Bayesian Kalman filtering for tyre degradation."
                 ),
-                url="https://github.com/mattpjohnston/f1-strategy-engine#ch2-pace",
+                url="https://github.com/mattpjohnston/f1-strategy-lab#ch2-pace",
             )
         ],
         prompt_question=(

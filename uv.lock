@@ -295,7 +295,7 @@ wheels = [
 ]
 
 [[package]]
-name = "space-ml-lab"
+name = "space-physics-lab"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

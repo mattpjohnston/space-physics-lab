@@ -13,7 +13,7 @@ export const Route = createRootRoute({
       },
     ],
     links: [{ rel: "stylesheet", href: appCss }],
-    title: "Space & ML Lab — Orbital Mechanics & Kalman Estimation",
+    title: "Space & Physics Lab — Orbital Mechanics & Kalman Estimation",
   }),
   component: RootDocument,
 });

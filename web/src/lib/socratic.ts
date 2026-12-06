@@ -8,7 +8,7 @@ export interface AuthoritativeSource {
 }
 
 export interface CrossLabLink {
-  readonly targetProject: "f1-strategy-engine" | "space-ml-lab";
+  readonly targetProject: "f1-strategy-lab" | "space-physics-lab";
   readonly topicSlug: string;
   readonly label: string;
   readonly whyVisit: string;
@@ -66,12 +66,12 @@ export const LAB1_SOURCES: readonly AuthoritativeSource[] = [
 
 export const LAB1_CROSS_LAB_LINKS: readonly CrossLabLink[] = [
   {
-    targetProject: "f1-strategy-engine",
+    targetProject: "f1-strategy-lab",
     topicSlug: "ch2-pace",
     label: "Linear Kalman Tyre-Wear & Fuel-Burn Filter (M1-v2)",
     whyVisit:
       "Compare nonlinear orbital EKF + gravity-gradient Jacobians against linear online Bayesian Kalman filtering for tyre degradation.",
-    url: "https://github.com/mattpjohnston/f1-strategy-engine",
+    url: "https://github.com/mattpjohnston/f1-strategy-lab",
   },
 ];
 

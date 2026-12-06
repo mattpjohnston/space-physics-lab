@@ -19,7 +19,7 @@ class AuthoritativeSource(BaseModel):
 class CrossLabLink(BaseModel):
     """Bidirectional link connecting a concept to the sibling lab's topic route."""
 
-    target_project: Literal["f1-strategy-engine", "space-ml-lab"]
+    target_project: Literal["f1-strategy-lab", "space-physics-lab"]
     topic_slug: str
     label: str
     why_visit: str

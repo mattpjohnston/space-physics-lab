@@ -140,7 +140,7 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
     expect(lockedMd).toContain("LOCKED until learner commits a prediction");
     expect(lockedMd).not.toContain("5.594");
     expect(lockedMd).toContain("Cross-Lab Bridges");
-    expect(lockedMd).toContain("f1-strategy-engine");
+    expect(lockedMd).toContain("f1-strategy-lab");
 
     const unlockedMd = exportSocraticMarkdown({
       ...basePacket,

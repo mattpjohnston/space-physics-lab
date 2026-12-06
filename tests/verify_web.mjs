@@ -1,4 +1,4 @@
-/* End-to-end Playwright browser regression test for space-ml-lab (TanStack React Start + Three.js WebGPU + Float64 Worker). */
+/* End-to-end Playwright browser regression test for space-physics-lab (TanStack React Start + Three.js WebGPU + Float64 Worker). */
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";

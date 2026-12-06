@@ -1,4 +1,4 @@
-# Space, Physics & Engineering Lab (`space-ml-lab`)
+# Space, Physics & Engineering Lab (`space-physics-lab`)
 
 An open, modular interactive lab built on **real space mission archives**, teaching first-principles physics, spaceflight engineering, planetary science, and scientific ML through hands-on experiments.
 
@@ -43,11 +43,11 @@ Every exhibit follows three rules:
 
 ## System Architecture & High-Performance Tech Stack
 
-`space-ml-lab` mirrors the 4-layer, zero-GPU-server architecture of its sibling [`f1-strategy-engine`](https://github.com/mattpjohnston/f1-strategy-engine):
+`space-physics-lab` mirrors the 4-layer, zero-GPU-server architecture of its sibling [`f1-strategy-lab`](https://github.com/mattpjohnston/f1-strategy-lab):
 
 1. **Core Science & Hot Physics (`src/spacelab/` + `web/src/workers/` + future `crates/spacelab-physics-core/`):** Every module starts as strictly typed, verified pure Python (`uv` + `ruff` + `ty` + `pytest`). Interactive browser physics runs in dedicated `Float64Array` Web Workers with zero-copy `Transferable` buffers, graduating compute-heavy loops (`>16 ms`, e.g., 200×200 Lambert porkchop grids, 2D FFT) into dual-target **Rust (`pyo3` + `wasm-bindgen`)** with strict parity tests.
 2. **Data Ingestion & Scientific ML Models:** Reproducible archive fetchers (`JPL Horizons`, `NAIF SPICE`, `MAST`, `NASA PDS`, `ESA PSA`, `JSOC`, `GWOSC`) and offline ephemeral-GPU `PyTorch` training (`mlops/`, Phase 2) exported to compact **`.onnx`** weights + static mission bundles hosted on Cloudflare R2.
-3. **Modular Learning & Cross-Lab Bridges (`src/spacelab/learning/`):** Shared `SocraticContextPacket`, `SubskillProgress` (0–5), `EntryLens`, and **`CrossLabLink`** contracts enabling Productive Failure gates, FSRS debriefs, future agentic Socratic tutors, and direct topic jumps between `space-ml-lab` and `f1-strategy-engine` (e.g., orbital EKF ↔ F1 Kalman `M1-v2`, Normalizing Flow SBC ↔ F1 ACI/Platt calibration, planetary VLM/CV ↔ F1 tabular ML).
+3. **Modular Learning & Cross-Lab Bridges (`src/spacelab/learning/`):** Shared `SocraticContextPacket`, `SubskillProgress` (0–5), `EntryLens`, and **`CrossLabLink`** contracts enabling Productive Failure gates, FSRS debriefs, future agentic Socratic tutors, and direct topic jumps between `space-physics-lab` and `f1-strategy-lab` (e.g., orbital EKF ↔ F1 Kalman `M1-v2`, Normalizing Flow SBC ↔ F1 ACI/Platt calibration, planetary VLM/CV ↔ F1 tabular ML).
 4. **Interactive Web App (`web/`):** **TanStack Start (`@tanstack/react-start`) + React 19 + TypeScript 7 + Modern Layered CSS + Three.js `WebGPURenderer`** deployed via **Cloudflare Workers**, pairing a main-thread `WebGPURenderer` stage (Observatory Dark & Archival Paper Light) with off-thread `Float64Array` physics Workers and lazy-loaded `onnxruntime-web` (WASM SIMD for small MLPs/Flows; debounced WebGPU for vision).
 
 ## Local Python & Web Workspaces

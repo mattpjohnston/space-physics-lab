@@ -1,5 +1,5 @@
 [project]
-name = "space-ml-lab"
+name = "space-physics-lab"
 version = "0.1.0"
 description = "First-principles space, physics, and scientific ML labs grounded in real mission archives"
 requires-python = ">=3.12"

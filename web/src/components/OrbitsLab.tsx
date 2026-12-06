@@ -345,7 +345,7 @@ export function OrbitsLab() {
 
       <header className="top-rail">
         <div className="brand-cluster">
-          <span className="brand-kicker">SPACE-ML-LAB // EXHIBIT 01</span>
+          <span className="brand-kicker">SPACE-PHYSICS-LAB // EXHIBIT 01</span>
           <h1 id={stageTitleId} className="brand-title">
             Orbital Mechanics &amp; Kalman Estimation
           </h1>
@@ -663,7 +663,7 @@ export function OrbitsLab() {
             target="_blank"
             rel="noreferrer"
           >
-            f1-strategy-engine · Linear Kalman Filter (M1-v2)
+            f1-strategy-lab · Linear Kalman Filter (M1-v2)
           </a>
           <span className="meta-line">Drag 3D viewport to orbit · Scroll to zoom</span>
         </aside>

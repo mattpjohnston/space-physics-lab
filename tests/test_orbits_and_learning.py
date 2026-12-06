@@ -201,5 +201,5 @@ def test_socratic_context_packet_productive_failure_guard_and_missions() -> None
     assert ekf_outcome.passed
     ekf_md = export_socratic_markdown(ekf_outcome.packet)
     assert "Cross-Lab Bridges" in ekf_md
-    assert "f1-strategy-engine" in ekf_md
+    assert "f1-strategy-lab" in ekf_md
     assert "ch2-pace" in ekf_md
