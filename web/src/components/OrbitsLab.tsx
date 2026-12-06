@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { OrbitsStageController, StageMission } from "../graphics/OrbitsStageController";
+import { createLocalProgressStore } from "../lib/progressStore";
 import {
   LAB1_CROSS_LAB_LINKS,
   LAB1_SOURCES,
@@ -15,6 +16,8 @@ import type {
   OrbitWorkerResponse,
 } from "../workers/orbits.worker";
 import { EkfNeesChart, TsiolkovskyChart } from "./TelemetryCharts";
+
+const progressStore = createLocalProgressStore("space-physics-lab");
 
 type UiMode = "guided" | "cockpit";
 
@@ -72,6 +75,28 @@ export function OrbitsLab() {
   const [hohmannData, setHohmannData] = useState<HohmannWorkerPayload | null>(null);
   const [ekfData, setEkfData] = useState<EkfWorkerPayload | null>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
+  const [exportedBanner, setExportedBanner] = useState(false);
+
+  // Hydrate learner Productive Failure state and active lens from versioned ProgressStore
+  useEffect(() => {
+    void progressStore.load().then((snap) => {
+      const savedEntry = snap.decisions["earth-mars-hohmann-budget"];
+      if (savedEntry?.chosenOption) {
+        try {
+          const parsed = JSON.parse(savedEntry.chosenOption) as { dv?: string; days?: string };
+          if (typeof parsed.dv === "string") setPredDv(parsed.dv);
+          if (typeof parsed.days === "string") setPredDays(parsed.days);
+        } catch {
+          // Ignore legacy plain-text entries
+        }
+        setPfCommitted(true);
+      }
+      const savedLens = snap.preferences.activeLens;
+      if (savedLens === "physics" || savedLens === "space" || savedLens === "ml_estimation") {
+        setLens(savedLens);
+      }
+    });
+  }, []);
 
   // Sync light/dark theme with <meta name="color-scheme"> and localStorage
   useEffect(() => {
@@ -261,6 +286,31 @@ export function OrbitsLab() {
     });
   };
 
+  const commitHohmannPrediction = () => {
+    setPfCommitted(true);
+    void progressStore.recordDecision(
+      "earth-mars-hohmann-budget",
+      JSON.stringify({ dv: predDv, days: predDays }),
+    );
+  };
+
+  const exportProgressSnapshot = async () => {
+    const json = await progressStore.exportJson();
+    try {
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "space-physics-lab-progress.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      await navigator.clipboard?.writeText(json).catch(() => undefined);
+    }
+    setExportedBanner(true);
+    window.setTimeout(() => setExportedBanner(false), 3000);
+  };
+
   const toggleSound = () => {
     const next = !soundOn;
     setSoundOn(next);
@@ -382,7 +432,10 @@ export function OrbitsLab() {
               type="button"
               className="seg-btn"
               aria-pressed={lens === "physics"}
-              onClick={() => setLens("physics")}
+              onClick={() => {
+                setLens("physics");
+                void progressStore.setPreference("activeLens", "physics");
+              }}
             >
               Physics
             </button>
@@ -390,7 +443,10 @@ export function OrbitsLab() {
               type="button"
               className="seg-btn"
               aria-pressed={lens === "space"}
-              onClick={() => setLens("space")}
+              onClick={() => {
+                setLens("space");
+                void progressStore.setPreference("activeLens", "space");
+              }}
             >
               Space
             </button>
@@ -401,6 +457,7 @@ export function OrbitsLab() {
               onClick={() => {
                 setLens("ml_estimation");
                 setMission("ekf");
+                void progressStore.setPreference("activeLens", "ml_estimation");
               }}
             >
               ML / EKF
@@ -474,7 +531,7 @@ export function OrbitsLab() {
                     />
                   </label>
                 </div>
-                <button type="button" className="primary-btn" onClick={() => setPfCommitted(true)}>
+                <button type="button" className="primary-btn" onClick={commitHohmannPrediction}>
                   {pfCommitted
                     ? "Prediction Committed — Ground Truth Unlocked"
                     : "Commit Prediction & Unlock Solver"}
@@ -641,9 +698,19 @@ export function OrbitsLab() {
             </>
           )}
 
-          <button type="button" className="primary-btn" onClick={() => void copySocraticPacket()}>
-            Copy Socratic Context Packet
-          </button>
+          <div className="input-row">
+            <button type="button" className="primary-btn" onClick={() => void copySocraticPacket()}>
+              Copy Socratic Context Packet
+            </button>
+            <button
+              type="button"
+              id="btn-export-progress"
+              className="primary-btn"
+              onClick={() => void exportProgressSnapshot()}
+            >
+              {exportedBanner ? "Exported Progress JSON" : "Export Progress JSON"}
+            </button>
+          </div>
           {copiedBanner ? (
             <span className="status-pill" role="status">
               Copied packet to clipboard — paste into socratic-tutor.
