@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+data/
+outputs/
+.DS_Store
+*.pyc
+progress.md
+web/node_modules/
+web/dist/
+web/.output/
+web/.wrangler/
+web/.tanstack/
