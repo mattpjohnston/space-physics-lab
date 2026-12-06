@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  createLocalProgressStore,
-  mergeProgressSnapshots,
-  parseProgressSnapshot,
-  type StorageLike,
-} from "../lib/progressStore";
+import { createLocalProgressStore, type StorageLike } from "../lib/progressStore";
 import {
   LAB1_CROSS_LAB_LINKS,
   LAB1_SOURCES,
@@ -155,7 +150,7 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
     expect(unlockedMd).toContain("5.594");
   });
 
-  it("persists predictions in ProgressStore, merges timestamps deterministically, and validates labId", async () => {
+  it("persists predictions and active lens across reloads and ignores malformed JSON", async () => {
     const map = new Map<string, string>();
     const storage: StorageLike = {
       getItem: (k) => map.get(k) ?? null,
@@ -163,28 +158,23 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
         map.set(k, v);
       },
     };
-    const store = createLocalProgressStore("space-physics-lab", { storage });
+    const key = "principia-progress-v1:space-physics-lab";
+    const store = createLocalProgressStore(key, storage);
     await store.recordDecision(
       "earth-mars-hohmann-budget",
       JSON.stringify({ dv: "5.6", days: "259" }),
     );
     await store.setPreference("activeLens", "ml_estimation");
 
-    const exported = await store.exportJson();
-    const parsed = parseProgressSnapshot(exported, "space-physics-lab");
-    expect(parsed.decisions["earth-mars-hohmann-budget"]?.attempts).toBe(1);
-    expect(parsed.preferences.activeLens).toBe("ml_estimation");
+    const reloaded = await createLocalProgressStore(key, storage).load();
+    expect(reloaded.decisions["earth-mars-hohmann-budget"]?.attempts).toBe(1);
+    expect(reloaded.decisions["earth-mars-hohmann-budget"]?.chosenOption).toContain("5.6");
+    expect(reloaded.preferences.activeLens).toBe("ml_estimation");
 
-    const remote = parseProgressSnapshot(exported, "space-physics-lab");
-    remote.updatedAt = "2099-01-01T00:00:00.000Z";
-    remote.decisions["noisy-polar-orbit-ekf"] = {
-      chosenOption: "4-state-ekf",
-      updatedAt: "2099-01-01T00:00:00.000Z",
-      attempts: 2,
-    };
-    const merged = mergeProgressSnapshots(parsed, remote);
-    expect(merged.decisions["earth-mars-hohmann-budget"]?.chosenOption).toContain("5.6");
-    expect(merged.decisions["noisy-polar-orbit-ekf"]?.attempts).toBe(2);
-    expect(() => parseProgressSnapshot(exported, "f1-strategy-lab")).toThrow();
+    const safe = await createLocalProgressStore(key, {
+      getItem: () => "{corrupt",
+      setItem: () => undefined,
+    }).load();
+    expect(safe.decisions).toEqual({});
   });
 });

@@ -17,7 +17,7 @@ import type {
 } from "../workers/orbits.worker";
 import { EkfNeesChart, TsiolkovskyChart } from "./TelemetryCharts";
 
-const progressStore = createLocalProgressStore("space-physics-lab");
+const progressStore = createLocalProgressStore();
 
 type UiMode = "guided" | "cockpit";
 
@@ -75,7 +75,6 @@ export function OrbitsLab() {
   const [hohmannData, setHohmannData] = useState<HohmannWorkerPayload | null>(null);
   const [ekfData, setEkfData] = useState<EkfWorkerPayload | null>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
-  const [exportedBanner, setExportedBanner] = useState(false);
 
   // Hydrate learner Productive Failure state and active lens from versioned ProgressStore
   useEffect(() => {
@@ -292,23 +291,6 @@ export function OrbitsLab() {
       "earth-mars-hohmann-budget",
       JSON.stringify({ dv: predDv, days: predDays }),
     );
-  };
-
-  const exportProgressSnapshot = async () => {
-    const json = await progressStore.exportJson();
-    try {
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "space-physics-lab-progress.json";
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      await navigator.clipboard?.writeText(json).catch(() => undefined);
-    }
-    setExportedBanner(true);
-    window.setTimeout(() => setExportedBanner(false), 3000);
   };
 
   const toggleSound = () => {
@@ -698,19 +680,9 @@ export function OrbitsLab() {
             </>
           )}
 
-          <div className="input-row">
-            <button type="button" className="primary-btn" onClick={() => void copySocraticPacket()}>
-              Copy Socratic Context Packet
-            </button>
-            <button
-              type="button"
-              id="btn-export-progress"
-              className="primary-btn"
-              onClick={() => void exportProgressSnapshot()}
-            >
-              {exportedBanner ? "Exported Progress JSON" : "Export Progress JSON"}
-            </button>
-          </div>
+          <button type="button" className="primary-btn" onClick={() => void copySocraticPacket()}>
+            Copy Socratic Context Packet
+          </button>
           {copiedBanner ? (
             <span className="status-pill" role="status">
               Copied packet to clipboard — paste into socratic-tutor.
