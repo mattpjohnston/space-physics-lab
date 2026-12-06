@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { OrbitsStageController, StageMission } from "../graphics/OrbitsStageController";
 import { createLocalProgressStore } from "../lib/progressStore";
 import {
@@ -20,27 +20,74 @@ import { EkfNeesChart, TsiolkovskyChart } from "./TelemetryCharts";
 const progressStore = createLocalProgressStore();
 
 type UiMode = "guided" | "cockpit";
+type ScaffoldTier = "guided" | "engineer" | "adversarial";
 
 const LENS_COPY: Record<EntryLens, { title: string; focus: string }> = {
   physics: {
     title: "Conservation & Numerical Integration",
     focus:
-      "Track specific orbital energy v^2/2 - mu/r and angular momentum r x v. Notice how equal-time markers compress at apoapsis and accelerate through periapsis.",
+      "Track specific orbital energy v²/2 − μ/r and angular momentum r × v. Equal-time ticks bunch near apoapsis and whip past periapsis.",
   },
   space: {
     title: "Interplanetary Delta-V & Rocket Equation",
     focus:
-      "Heliocentric Hohmann transfers trade time for minimum propellant. Lowering Isp exponentially inflates the required propellant mass fraction.",
+      "Minimum-energy Hohmann ellipses trade transfer duration for Δv. Lowering Isp triggers exponential growth in propellant mass fraction.",
   },
   ml_estimation: {
     title: "Joseph-Form EKF & Calibration (NEES)",
     focus:
-      "Radar measures only range and bearing, yet gravity-gradient Jacobians couple position into velocity—collapsing tracking RMSE while keeping 4-DOF NEES calibrated.",
+      "Ground radar measures only scalar range and bearing, yet gravity-gradient Jacobians couple position error into velocity to collapse tracking RMSE.",
   },
 };
 
+const RETRIEVAL_CHECKS = {
+  hohmann: {
+    id: "check-hohmann-propellant",
+    prompt: "Check understanding: Why does cutting Isp in half hit mission payload so sharply?",
+    options: [
+      {
+        id: "exp",
+        label: "Propellant fraction scales exponentially as 1 − exp(−Δv / Isp·g₀).",
+        correct: true,
+      },
+      {
+        id: "linear",
+        label: "Gravity-well depth doubles inside 1 AU.",
+        correct: false,
+      },
+    ],
+    explanation:
+      "Tsiolkovsky's exponential rocket equation compounds every extra m/s of delta-v when accelerating unburned fuel.",
+  },
+  ekf: {
+    id: "check-ekf-observability",
+    prompt: "Check understanding: Radar never observes velocity directly. How does EKF recover it?",
+    options: [
+      {
+        id: "jacobian",
+        label:
+          "Two-body dynamics and F = I + Δt·J couple positional residuals into velocity state.",
+        correct: true,
+      },
+      {
+        id: "smooth",
+        label: "Simple moving average over noisy polar measurements.",
+        correct: false,
+      },
+    ],
+    explanation:
+      "Off-diagonal terms Δt·I in the state transition matrix map sequential range/bearing corrections directly into vx and vy.",
+  },
+} as const;
+
+function sliderStyle(val: number, min: number, max: number): CSSProperties {
+  const pct = Math.min(100, Math.max(0, ((val - min) / (max - min)) * 100));
+  return { "--slider-progress": `${pct.toFixed(1)}%` } as CSSProperties;
+}
+
 export function OrbitsLab() {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
+  const drawerRef = useRef<HTMLDialogElement | null>(null);
   const controllerRef = useRef<OrbitsStageController | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const sonifierRef = useRef<OrbitalSonifier | null>(null);
@@ -51,6 +98,7 @@ export function OrbitsLab() {
   const [mission, setMission] = useState<StageMission>("hohmann");
   const [lens, setLens] = useState<EntryLens>("space");
   const [mode, setMode] = useState<UiMode>("guided");
+  const [scaffold, setScaffold] = useState<ScaffoldTier>("guided");
   const [soundOn, setSoundOn] = useState(false);
   const [isDark, setIsDark] = useState(true);
   const [showGravityWell, setShowGravityWell] = useState(true);
@@ -60,6 +108,7 @@ export function OrbitsLab() {
   const [predDv, setPredDv] = useState("6.5");
   const [predDays, setPredDays] = useState("240");
   const [pfCommitted, setPfCommitted] = useState(false);
+  const [checkChoices, setCheckChoices] = useState<Record<string, string>>({});
 
   // Mission 1A sliders
   const [targetAu, setTargetAu] = useState(
@@ -76,7 +125,6 @@ export function OrbitsLab() {
   const [ekfData, setEkfData] = useState<EkfWorkerPayload | null>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
 
-  // Hydrate learner Productive Failure state and active lens from versioned ProgressStore
   useEffect(() => {
     void progressStore.load().then((snap) => {
       const savedEntry = snap.decisions["earth-mars-hohmann-budget"];
@@ -86,10 +134,17 @@ export function OrbitsLab() {
           if (typeof parsed.dv === "string") setPredDv(parsed.dv);
           if (typeof parsed.days === "string") setPredDays(parsed.days);
         } catch {
-          // Ignore legacy plain-text entries
+          // Ignore invalid saved JSON
         }
         setPfCommitted(true);
       }
+      const nextChecks: Record<string, string> = {};
+      for (const k of ["check-hohmann-propellant", "check-ekf-observability"]) {
+        const val = snap.decisions[k]?.chosenOption;
+        if (val) nextChecks[k] = val;
+      }
+      setCheckChoices(nextChecks);
+
       const savedLens = snap.preferences.activeLens;
       if (savedLens === "physics" || savedLens === "space" || savedLens === "ml_estimation") {
         setLens(savedLens);
@@ -97,7 +152,7 @@ export function OrbitsLab() {
     });
   }, []);
 
-  // Sync light/dark theme with <meta name="color-scheme"> and localStorage
+  // Sync light/dark theme defaulting to Observatory Dark unless user selects Paper Light
   useEffect(() => {
     const syncResolvedTheme = () => {
       const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
@@ -107,26 +162,17 @@ export function OrbitsLab() {
       } catch {
         stored = null;
       }
-      const content = stored === "dark" || stored === "light" ? stored : "light dark";
+      const content = stored === "light" || stored === "dark" ? stored : "dark";
       if (meta) {
         meta.content = content;
       }
       document.documentElement.style.colorScheme = "";
-      if (content === "dark") {
-        setIsDark(true);
-      } else if (content === "light") {
-        setIsDark(false);
-      } else {
-        setIsDark(window.matchMedia("(prefers-color-scheme: dark)").matches);
-      }
+      setIsDark(content !== "light");
     };
 
     syncResolvedTheme();
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener("change", syncResolvedTheme);
     window.addEventListener("storage", syncResolvedTheme);
     return () => {
-      mq.removeEventListener("change", syncResolvedTheme);
       window.removeEventListener("storage", syncResolvedTheme);
     };
   }, []);
@@ -135,23 +181,15 @@ export function OrbitsLab() {
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
     const nextDark = !isDark;
     const targetLiteral = nextDark ? "dark" : "light";
-    const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-
     try {
-      if (nextDark === systemDark) {
-        localStorage.removeItem("color-scheme");
-        if (meta) meta.content = "light dark";
-      } else {
-        localStorage.setItem("color-scheme", targetLiteral);
-        if (meta) meta.content = targetLiteral;
-      }
+      localStorage.setItem("color-scheme", targetLiteral);
     } catch {
-      if (meta) meta.content = targetLiteral;
+      // Ignore storage quota blocks
     }
+    if (meta) meta.content = targetLiteral;
     setIsDark(nextDark);
   };
 
-  // Mount Three.js WebGPU controller client-side only
   useEffect(() => {
     let active = true;
     const host = stageHostRef.current;
@@ -187,7 +225,6 @@ export function OrbitsLab() {
     };
   }, []);
 
-  // Spawn dedicated Float64Array physics Worker
   useEffect(() => {
     const worker = new Worker(new URL("../workers/orbits.worker.ts", import.meta.url), {
       type: "module",
@@ -209,7 +246,6 @@ export function OrbitsLab() {
     };
   }, []);
 
-  // Dispatch zero-copy physics computations whenever sliders change
   useEffect(() => {
     const worker = workerRef.current;
     if (!worker) return;
@@ -235,12 +271,12 @@ export function OrbitsLab() {
         bearingSigmaRad: bearingSigmaMrad * 1e-3,
         eccentricity,
         seed: 42,
+        filterRScale: scaffold === "adversarial" ? 0.06 : 1.0,
       };
       worker.postMessage(req);
     }
-  }, [mission, targetAu, ispS, rangeSigmaKm, bearingSigmaMrad, eccentricity]);
+  }, [mission, targetAu, ispS, rangeSigmaKm, bearingSigmaMrad, eccentricity, scaffold]);
 
-  // Push worker buffers to Three.js stage
   useEffect(() => {
     const ctrl = controllerRef.current;
     if (!ctrl || webGpuReady !== "ready") return;
@@ -293,6 +329,11 @@ export function OrbitsLab() {
     );
   };
 
+  const answerCheck = (checkId: string, optionId: string) => {
+    setCheckChoices((prev) => ({ ...prev, [checkId]: optionId }));
+    void progressStore.recordDecision(checkId, optionId);
+  };
+
   const toggleSound = () => {
     const next = !soundOn;
     setSoundOn(next);
@@ -311,11 +352,12 @@ export function OrbitsLab() {
       },
       simulationState:
         mission === "hohmann"
-          ? { target_au: targetAu, isp_s: ispS }
+          ? { target_au: targetAu, isp_s: ispS, scaffold_tier: scaffold }
           : {
               eccentricity,
               range_sigma_km: rangeSigmaKm,
               bearing_sigma_mrad: bearingSigmaMrad,
+              filter_r_scale: scaffold === "adversarial" ? 0.06 : 1.0,
             },
       groundTruth:
         mission === "hohmann" && hohmannData
@@ -335,13 +377,13 @@ export function OrbitsLab() {
         {
           subskillId: "1A.4",
           label: "Hohmann transfer orbits & delta-v budgets",
-          level: pfCommitted ? 3 : 1,
+          level: pfCommitted ? (checkChoices["check-hohmann-propellant"] === "exp" ? 4 : 3) : 1,
           lens: "space",
         },
         {
           subskillId: "1B.3",
           label: "EKF NEES consistency & polar measurement fusion",
-          level: ekfData ? 3 : 1,
+          level: checkChoices["check-ekf-observability"] === "jacobian" ? 4 : ekfData ? 3 : 1,
           lens: "ml_estimation",
         },
       ],
@@ -362,6 +404,14 @@ export function OrbitsLab() {
     }
   };
 
+  const activeCheck = RETRIEVAL_CHECKS[mission];
+  const chosenCheckOpt = checkChoices[activeCheck.id];
+  const neesAlert = (ekfData?.ekf.meanNees ?? 4.0) > 10.0;
+  const masteryCount =
+    (pfCommitted ? 1 : 0) +
+    (checkChoices["check-hohmann-propellant"] === "exp" ? 1 : 0) +
+    (checkChoices["check-ekf-observability"] === "jacobian" ? 1 : 0);
+
   return (
     <div className="lab-shell">
       <div className="stage-backdrop" aria-labelledby={stageTitleId}>
@@ -377,7 +427,7 @@ export function OrbitsLab() {
 
       <header className="top-rail">
         <div className="brand-cluster">
-          <span className="brand-kicker">SPACE-PHYSICS-LAB // EXHIBIT 01</span>
+          <span className="brand-badge">Lab 01</span>
           <h1 id={stageTitleId} className="brand-title">
             Orbital Mechanics &amp; Kalman Estimation
           </h1>
@@ -455,6 +505,10 @@ export function OrbitsLab() {
             {mode === "guided" ? "Enter Cockpit" : "Guided Mode"}
           </button>
 
+          <button type="button" className="rail-btn" onClick={() => drawerRef.current?.showModal()}>
+            Mastery ({masteryCount}/3)
+          </button>
+
           <button
             type="button"
             className="rail-btn"
@@ -462,7 +516,7 @@ export function OrbitsLab() {
             onClick={toggleSound}
             aria-pressed={soundOn}
           >
-            {soundOn ? "Doppler Sound: On" : "Sound: Off"}
+            {soundOn ? "Audio: On" : "Audio: Off"}
           </button>
 
           <button type="button" className="rail-btn" onClick={toggleTheme}>
@@ -474,23 +528,74 @@ export function OrbitsLab() {
       <main className="workspace-grid" data-mode={mode}>
         <section className="narrative-rail" aria-label="Interactive mission panel">
           <div className="panel-header">
-            <span className="meta-line">
-              LENS: {lens.toUpperCase()} // ENGINE: F64 WORKER + WEBGPU
-            </span>
+            <div className="panel-top-meta">
+              <span>Float64 Worker + WebGPU</span>
+              <span>{mission === "hohmann" ? "Mission 1A" : "Mission 1B"}</span>
+            </div>
             <h2 ref={missionHeadingRef} tabIndex={-1} className="mission-heading">
               {LENS_COPY[lens].title}
             </h2>
-            <p className="prose-body">{LENS_COPY[lens].focus}</p>
+            <p className="prose-body guided-only">{LENS_COPY[lens].focus}</p>
           </div>
+
+          {/* 3-Tier Adaptive Scaffolding Switch */}
+          <div className="scaffold-bar" role="group" aria-label="Scaffolding tier">
+            <button
+              type="button"
+              className="scaffold-btn"
+              aria-pressed={scaffold === "guided"}
+              onClick={() => setScaffold("guided")}
+            >
+              Guided
+            </button>
+            <button
+              type="button"
+              className="scaffold-btn"
+              aria-pressed={scaffold === "engineer"}
+              onClick={() => setScaffold("engineer")}
+            >
+              Engineer Math
+            </button>
+            <button
+              type="button"
+              className="scaffold-btn"
+              data-danger="true"
+              aria-pressed={scaffold === "adversarial"}
+              onClick={() => setScaffold("adversarial")}
+            >
+              Sabotage
+            </button>
+          </div>
+
+          {scaffold === "engineer" ? (
+            <div className="callout-card guided-only">
+              <strong>First-principles equations</strong>
+              <pre className="formula-block">
+                {mission === "hohmann"
+                  ? "v² = μ(2/r − 1/a)\nm_p / m₀ = 1 − exp(−Δv / (Isp · g₀))"
+                  : "P_upd = (I−KH)P(I−KH)ᵀ + KRKᵀ\nNEES  = (x−x̂)ᵀ P⁻¹ (x−x̂)  [E=4.0]"}
+              </pre>
+            </div>
+          ) : scaffold === "adversarial" ? (
+            <div className="callout-card" data-variant="adversarial">
+              {mission === "ekf" ? (
+                <span>
+                  <strong>Sabotage active (R×0.06):</strong> The EKF claims radar is 4× sharper than
+                  physics allows. Watch Mean NEES spike above 10 and the 3σ ellipse turn vermilion.
+                </span>
+              ) : (
+                <span>
+                  <strong>Mission Challenge:</strong> Reach 2.20 AU keeping propellant fraction
+                  under 70% — test why chemical Isp (&le;450 s) hits an exponential wall.
+                </span>
+              )}
+            </div>
+          ) : null}
 
           {mission === "hohmann" ? (
             <>
-              <div className="pf-card">
-                <h3 className="pf-title">Productive Failure Gate — Predict Before Seeing</h3>
-                <p className="prose-body">
-                  Before reading the telemetry, estimate the minimum two-impulse heliocentric
-                  Earth→Mars transfer Δv and flight time:
-                </p>
+              <div className="pf-card guided-only">
+                <h3 className="pf-title">Predict Before Unlocking Solver</h3>
                 <div className="input-row">
                   <label className="field-label">
                     Total Δv guess (km/s)
@@ -543,7 +648,12 @@ export function OrbitsLab() {
                   </div>
                   <div className="metric-cell">
                     <span className="metric-k">Propellant Mass</span>
-                    <span className="metric-v">
+                    <span
+                      className="metric-v"
+                      data-alert={
+                        scaffold === "adversarial" && hohmannData.propellantFraction >= 0.7
+                      }
+                    >
                       {(hohmannData.propellantFraction * 100).toFixed(1)}%
                     </span>
                   </div>
@@ -553,7 +663,7 @@ export function OrbitsLab() {
               <div className="slider-group">
                 <label className="slider-row">
                   <span className="slider-head">
-                    <span>Target Semi-Major Axis (AU)</span>
+                    <span>Target Semi-Major Axis</span>
                     <span className="slider-val">{targetAu.toFixed(2)} AU</span>
                   </span>
                   <input
@@ -563,6 +673,7 @@ export function OrbitsLab() {
                     max="2.50"
                     step="0.01"
                     value={targetAu}
+                    style={sliderStyle(targetAu, 1.1, 2.5)}
                     onChange={(e) => setTargetAu(Number(e.target.value))}
                   />
                 </label>
@@ -579,6 +690,7 @@ export function OrbitsLab() {
                     max="900"
                     step="10"
                     value={ispS}
+                    style={sliderStyle(ispS, 220, 900)}
                     onChange={(e) => setIspS(Number(e.target.value))}
                   />
                 </label>
@@ -590,7 +702,7 @@ export function OrbitsLab() {
                       checked={showGravityWell}
                       onChange={(e) => setShowGravityWell(e.target.checked)}
                     />{" "}
-                    Show 3D -GM/r Gravity-Well Funnel
+                    3D −GM/r Gravity-Well Funnel
                   </span>
                 </label>
               </div>
@@ -619,7 +731,9 @@ export function OrbitsLab() {
                   </div>
                   <div className="metric-cell">
                     <span className="metric-k">Mean NEES (4 DOF)</span>
-                    <span className="metric-v">{ekfData.ekf.meanNees.toFixed(2)}</span>
+                    <span className="metric-v" data-alert={neesAlert}>
+                      {ekfData.ekf.meanNees.toFixed(2)}
+                    </span>
                   </div>
                 </div>
               ) : null}
@@ -637,6 +751,7 @@ export function OrbitsLab() {
                     max="0.55"
                     step="0.01"
                     value={eccentricity}
+                    style={sliderStyle(eccentricity, 0.05, 0.55)}
                     onChange={(e) => setEccentricity(Number(e.target.value))}
                   />
                 </label>
@@ -653,6 +768,7 @@ export function OrbitsLab() {
                     max="100"
                     step="5"
                     value={rangeSigmaKm}
+                    style={sliderStyle(rangeSigmaKm, 5, 100)}
                     onChange={(e) => setRangeSigmaKm(Number(e.target.value))}
                   />
                 </label>
@@ -669,6 +785,7 @@ export function OrbitsLab() {
                     max="8.0"
                     step="0.5"
                     value={bearingSigmaMrad}
+                    style={sliderStyle(bearingSigmaMrad, 0.5, 8.0)}
                     onChange={(e) => setBearingSigmaMrad(Number(e.target.value))}
                   />
                 </label>
@@ -679,6 +796,29 @@ export function OrbitsLab() {
               ) : null}
             </>
           )}
+
+          {/* Inline Retrieval Checkpoint (Mnemonic Medium) */}
+          <div className="checkpoint-card guided-only">
+            <span className="prose-body">{activeCheck.prompt}</span>
+            <div className="checkpoint-options">
+              {activeCheck.options.map((opt) => {
+                const state =
+                  chosenCheckOpt === opt.id ? (opt.correct ? "correct" : "wrong") : undefined;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="choice-btn"
+                    data-state={state}
+                    onClick={() => answerCheck(activeCheck.id, opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {chosenCheckOpt ? <span className="prose-body">{activeCheck.explanation}</span> : null}
+          </div>
 
           <button type="button" className="primary-btn" onClick={() => void copySocraticPacket()}>
             Copy Socratic Context Packet
@@ -691,10 +831,9 @@ export function OrbitsLab() {
         </section>
 
         <aside className="hud-corner" aria-label="Cross-lab bridge and sources">
-          <span className="meta-line">CROSS-LAB FIRST-PRINCIPLES BRIDGE</span>
           <p className="prose-body">
             Comparing Kalman estimation? See linear Bayesian tyre-wear filtering (<code>M1-v2</code>
-            ) in the sibling F1 lab:
+            ) in F1 Strategy Lab:
           </p>
           <a
             className="bridge-link"
@@ -702,11 +841,89 @@ export function OrbitsLab() {
             target="_blank"
             rel="noreferrer"
           >
-            f1-strategy-lab · Linear Kalman Filter (M1-v2)
+            f1-strategy-lab · Linear Kalman Filter
           </a>
-          <span className="meta-line">Drag 3D viewport to orbit · Scroll to zoom</span>
+          <span className="metric-k">Drag 3D viewport to orbit · Scroll to zoom</span>
         </aside>
       </main>
+
+      {/* Top-layer Native <dialog> Mastery & Self-Calibration Drawer */}
+      <dialog
+        ref={drawerRef}
+        className="mastery-drawer"
+        aria-label="Mastery and self-calibration log"
+        onClick={(ev) => {
+          if (ev.target === drawerRef.current) drawerRef.current?.close();
+        }}
+      >
+        <div className="drawer-head">
+          <h2 className="drawer-title">Mastery &amp; Calibration</h2>
+          <button type="button" className="rail-btn" onClick={() => drawerRef.current?.close()}>
+            Close
+          </button>
+        </div>
+
+        <div className="mastery-list">
+          <div className="mastery-item">
+            <div className="slider-head">
+              <span>1A.4 · Hohmann Transfer &amp; Tsiolkovsky</span>
+              <span className="slider-val">
+                Level{" "}
+                {pfCommitted ? (checkChoices["check-hohmann-propellant"] === "exp" ? 4 : 3) : 1}/5
+              </span>
+            </div>
+            <div className="mastery-bar-track">
+              <div
+                className="mastery-bar-fill"
+                style={{
+                  width: `${((pfCommitted ? (checkChoices["check-hohmann-propellant"] === "exp" ? 4 : 3) : 1) / 5) * 100}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="mastery-item">
+            <div className="slider-head">
+              <span>1B.3 · Joseph-Form EKF &amp; NEES Consistency</span>
+              <span className="slider-val">
+                Level {checkChoices["check-ekf-observability"] === "jacobian" ? 4 : ekfData ? 2 : 1}
+                /5
+              </span>
+            </div>
+            <div className="mastery-bar-track">
+              <div
+                className="mastery-bar-fill"
+                style={{
+                  width: `${((checkChoices["check-ekf-observability"] === "jacobian" ? 4 : ekfData ? 2 : 1) / 5) * 100}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="mastery-item">
+            <div className="slider-head">
+              <span>Earth→Mars Prediction Calibration</span>
+              <span className="slider-val">{pfCommitted ? "Logged" : "Locked"}</span>
+            </div>
+            {pfCommitted ? (
+              <p className="prose-body">
+                Δv residual: |{predDv} − 5.594| ={" "}
+                <strong>{Math.abs((Number(predDv) || 0) - 5.594).toFixed(2)} km/s</strong> · Time
+                residual: |{predDays} − 258.9| ={" "}
+                <strong>{Math.abs((Number(predDays) || 0) - 258.9).toFixed(1)} days</strong>
+              </p>
+            ) : (
+              <p className="prose-body">
+                Commit your Mission 1A prediction to unlock calibration error.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <button type="button" className="primary-btn" onClick={() => void copySocraticPacket()}>
+          {copiedBanner ? "Copied Socratic Context Packet" : "Copy Socratic Context Packet"}
+        </button>
+      </dialog>
     </div>
   );
 }

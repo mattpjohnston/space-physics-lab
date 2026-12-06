@@ -437,6 +437,8 @@ export function runOrbitEkfPacked(params: {
   readonly bearingSigmaRad: number;
   readonly processAccelSigmaKmS2?: number;
   readonly seed?: number;
+  /** Multiplier on filter sensor covariance R to model overconfident/underconfident EKF tuning. */
+  readonly filterRScale?: number;
 }): EkfPackedResult {
   const aKm = params.aKm ?? 10000.0;
   const ecc = params.eccentricity ?? 0.25;
@@ -445,10 +447,12 @@ export function runOrbitEkfPacked(params: {
   const bearingSigmaRad = params.bearingSigmaRad;
   const qSigma = params.processAccelSigmaKmS2 ?? 1e-7;
   const seed = params.seed ?? 42;
+  const rScale = params.filterRScale ?? 1.0;
 
   assertPositive(rangeSigmaKm, "rangeSigmaKm");
   assertPositive(bearingSigmaRad, "bearingSigmaRad");
   assertPositive(dtS, "dtS");
+  assertPositive(rScale, "filterRScale");
 
   const rPerigee = aKm * (1.0 - ecc);
   const vPerigee = visVivaSpeed(rPerigee, aKm, EARTH.muKm3S2);
@@ -503,8 +507,8 @@ export function runOrbitEkfPacked(params: {
   const qCross = 0.5 * dtS ** 3 * qSigma * qSigma;
   const qVel = dtS ** 2 * qSigma * qSigma;
 
-  const R00 = r2Sig;
-  const R11 = bearingSigmaRad * bearingSigmaRad;
+  const R00 = r2Sig * rScale;
+  const R11 = bearingSigmaRad * bearingSigmaRad * rScale;
 
   estStates[0] = ex;
   estStates[1] = ey;

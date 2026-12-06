@@ -28,6 +28,7 @@ export type OrbitWorkerRequest =
       readonly bearingSigmaRad: number;
       readonly eccentricity: number;
       readonly seed: number;
+      readonly filterRScale?: number;
     };
 
 export interface HohmannWorkerPayload {
@@ -93,6 +94,7 @@ self.onmessage = (event: MessageEvent<OrbitWorkerRequest>) => {
       bearingSigmaRad: req.bearingSigmaRad,
       eccentricity: req.eccentricity,
       seed: req.seed,
+      filterRScale: req.filterRScale,
     });
     const msg: EkfWorkerPayload = {
       kind: "ekf",

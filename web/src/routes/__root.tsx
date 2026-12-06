@@ -12,7 +12,15 @@ export const Route = createRootRoute({
           "First-principles Space, Physics, and Scientific ML interactive laboratories grounded in NASA, ESA, and JPL archives.",
       },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "preconnect", href: "https://fonts.googleapis.com" },
+      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+      {
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap",
+      },
+      { rel: "stylesheet", href: appCss },
+    ],
     title: "Space & Physics Lab — Orbital Mechanics & Kalman Estimation",
   }),
   component: RootDocument,
@@ -22,11 +30,11 @@ function RootDocument() {
   return (
     <html lang="en">
       <head>
-        <meta id="app-color-scheme" name="color-scheme" content="light dark" />
+        <meta id="app-color-scheme" name="color-scheme" content="dark" />
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "try{var s=localStorage.getItem('color-scheme');if(s==='light'||s==='dark'){document.documentElement.style.colorScheme=s;}}catch{}",
+              "try{var s=localStorage.getItem('color-scheme');document.documentElement.style.colorScheme=(s==='light'||s==='dark')?s:'dark';}catch{}",
           }}
         />
         <HeadContent />

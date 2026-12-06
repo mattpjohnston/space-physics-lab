@@ -177,4 +177,23 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
     }).load();
     expect(safe.decisions).toEqual({});
   });
+
+  it("collapses covariance calibration (NEES > 10) when filterRScale is overconfident (0.06)", () => {
+    const nominal = runOrbitEkfPacked({
+      rangeSigmaKm: 25,
+      bearingSigmaRad: 0.002,
+      eccentricity: 0.25,
+      seed: 42,
+      filterRScale: 1.0,
+    });
+    const sabotaged = runOrbitEkfPacked({
+      rangeSigmaKm: 25,
+      bearingSigmaRad: 0.002,
+      eccentricity: 0.25,
+      seed: 42,
+      filterRScale: 0.06,
+    });
+    expect(nominal.meanNees).toBeLessThan(8.0);
+    expect(sabotaged.meanNees).toBeGreaterThan(10.0);
+  });
 });
