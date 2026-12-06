@@ -10,33 +10,53 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as SandboxRouteImport } from './routes/sandbox'
+import { Route as LabsOrbitalMechanicsRouteImport } from './routes/labs/orbital-mechanics'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SandboxRoute = SandboxRouteImport.update({
+  id: '/sandbox',
+  path: '/sandbox',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LabsOrbitalMechanicsRoute = LabsOrbitalMechanicsRouteImport.update({
+  id: '/labs/orbital-mechanics',
+  path: '/labs/orbital-mechanics',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/sandbox': typeof SandboxRoute
+  '/labs/orbital-mechanics': typeof LabsOrbitalMechanicsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/sandbox': typeof SandboxRoute
+  '/labs/orbital-mechanics': typeof LabsOrbitalMechanicsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/sandbox': typeof SandboxRoute
+  '/labs/orbital-mechanics': typeof LabsOrbitalMechanicsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths: '/' | '/sandbox' | '/labs/orbital-mechanics'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to: '/' | '/sandbox' | '/labs/orbital-mechanics'
+  id: '__root__' | '/' | '/sandbox' | '/labs/orbital-mechanics'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  SandboxRoute: typeof SandboxRoute
+  LabsOrbitalMechanicsRoute: typeof LabsOrbitalMechanicsRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +68,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sandbox': {
+      id: '/sandbox'
+      path: '/sandbox'
+      fullPath: '/sandbox'
+      preLoaderRoute: typeof SandboxRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/labs/orbital-mechanics': {
+      id: '/labs/orbital-mechanics'
+      path: '/labs/orbital-mechanics'
+      fullPath: '/labs/orbital-mechanics'
+      preLoaderRoute: typeof LabsOrbitalMechanicsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  SandboxRoute: SandboxRoute,
+  LabsOrbitalMechanicsRoute: LabsOrbitalMechanicsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

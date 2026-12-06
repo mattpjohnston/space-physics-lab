@@ -110,9 +110,9 @@ try {
   );
 
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
-  await page.waitForSelector("h1.brand-title");
+  await page.waitForSelector("h1.monumental-h1");
 
-  // Wait for WebGPU/WebGL canvas mount and initialization text to clear
+  // 1. Entrance (/): verify full-bleed WebGPU/WebGL canvas mounts and navigate to Lab 01
   await page.waitForSelector(".stage-canvas-host canvas", { timeout: 10000 });
   await page.waitForFunction(
     () => !document.querySelector(".stage-fallback")?.textContent?.includes("Initializing"),
@@ -123,34 +123,34 @@ try {
     throw new Error(`Unexpected canvas dimensions: ${JSON.stringify(canvasBox)}`);
   }
 
-  // 1. Productive Failure gate: ground truth locked before prediction commit
-  const preCommitText = await page.locator(".narrative-rail").innerText();
-  if (preCommitText.includes("Total Hohmann")) {
+  await page.getByRole("link", { name: /Begin Lab 01/i }).click();
+  await page.waitForSelector('[data-beat-index="0"]');
+
+  // 2. Essay Lab (/labs/orbital-mechanics): Productive Failure gate locks truth until commit
+  const preCommitText = await page.locator('[data-beat-index="0"]').innerText();
+  if (preCommitText.includes("5.594 km/s")) {
     throw new Error("Productive Failure gate leaked Hohmann ground truth before commit.");
   }
 
   await page.getByRole("button", { name: /Commit Prediction/i }).click();
-  await page.waitForSelector(".metrics-strip");
-  const postCommitText = await page.locator(".metrics-strip").innerText();
+  await page.waitForSelector('[data-beat-index="0"] .inline-metrics');
+  const postCommitText = await page.locator('[data-beat-index="0"] .inline-metrics').innerText();
   if (!postCommitText.includes("5.594 km/s") || !postCommitText.includes("258.9 days")) {
     throw new Error(`Unexpected Hohmann metrics after commit: ${postCommitText}`);
   }
   await page.waitForSelector('svg[aria-label*="Propellant"]');
 
-  if (screenshotDir) {
-    await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(screenshotDir, "01-lab1-hohmann-dark.png") });
-  }
-
-  // 2. Switch to Mission 1B · Polar EKF (Web Worker Float64Array transfer)
-  await page.getByRole("button", { name: /1B · Polar EKF/i }).click();
+  // 3. Beat 4 EKF & Beat 5 Adversarial Sabotage (real NEES divergence > 10)
+  const beat3 = page.locator('[data-beat-index="3"]');
+  await beat3.scrollIntoViewIfNeeded();
+  await beat3.hover();
   await page.waitForFunction(
-    () => document.querySelector(".metrics-strip")?.textContent?.includes("EKF Position RMSE"),
+    () => document.querySelector('[data-beat-index="3"]')?.textContent?.includes("EKF Position RMSE"),
     { timeout: 8000 }
   );
   await page.waitForSelector('svg[aria-label*="Normalized Estimation Error Squared"]');
 
-  const ekfMetrics = await page.locator(".metrics-strip").innerText();
+  const ekfMetrics = await beat3.locator(".inline-metrics").innerText();
   const rawMatch = ekfMetrics.match(/Raw Radar RMSE\s*([\d.]+)\s*km/i);
   const ekfMatch = ekfMetrics.match(/EKF Position RMSE\s*([\d.]+)\s*km/i);
   if (!rawMatch || !ekfMatch) {
@@ -162,14 +162,34 @@ try {
     throw new Error(`EKF RMSE (${ekfRmse}) did not cut Raw RMSE (${rawRmse}) by >50%.`);
   }
 
-  if (screenshotDir) {
-    await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(screenshotDir, "02-lab1-ekf-dark.png") });
-  }
+  const beat4 = page.locator('[data-beat-index="4"]');
+  await beat4.scrollIntoViewIfNeeded();
+  await beat4.getByRole("button", { name: /Sabotage EKF/i }).click();
+  await page.waitForFunction(
+    () => {
+      const m = document
+        .querySelector('[data-beat-index="3"] .inline-metrics')
+        ?.textContent?.match(/Mean NEES \(4 DOF\)\s*([\d.]+)/i);
+      return Boolean(m && Number(m[1]) > 10.0);
+    },
+    { timeout: 8000 }
+  );
 
-  // 3. Cockpit View Transition & Theme Override Persistence across reload
-  await page.getByRole("button", { name: /Enter Cockpit/i }).click();
-  await page.waitForSelector('.workspace-grid[data-mode="cockpit"]');
+  // Check native <dialog> Mastery drawer open/close
+  await page.getByRole("button", { name: /Mastery/i }).click();
+  const drawerOpen = await page.evaluate(
+    () => Boolean(document.querySelector("dialog.mastery-drawer")?.hasAttribute("open"))
+  );
+  if (!drawerOpen) throw new Error("Mastery <dialog> drawer failed to open.");
+  await page.locator("dialog.mastery-drawer").getByRole("button", { name: "Close" }).click();
+
+  // 4. Flight Deck (/sandbox) & Theme persistence across reload
+  await page.getByRole("link", { name: /Flight Deck/i }).first().click();
+  await page.waitForSelector(".sandbox-dock", { timeout: 10000 });
+  const dockBox = await page.locator(".sandbox-dock").boundingBox();
+  if (!dockBox || dockBox.height > 260) {
+    throw new Error(`Sandbox dock unexpectedly oversized: ${JSON.stringify(dockBox)}`);
+  }
 
   const themeBtn = page.getByRole("button", { name: /Paper Light|Observatory Dark/i });
   const initialBtnText = await themeBtn.innerText();
@@ -186,7 +206,7 @@ try {
   }
 
   await page.reload({ waitUntil: "networkidle" });
-  await page.waitForSelector(".stage-canvas-host canvas", { timeout: 10000 });
+  await page.waitForSelector(".sandbox-dock", { timeout: 10000 });
   const reloadedMeta = await page
     .locator('meta[name="color-scheme"]')
     .getAttribute("content");
@@ -196,7 +216,7 @@ try {
 
   if (screenshotDir) {
     await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(screenshotDir, "03-lab1-toggled-theme.png") });
+    await page.screenshot({ path: path.join(screenshotDir, "03-sandbox-theme.png") });
   }
 
   if (pageErrors.length > 0 || consoleErrors.length > 0 || failedRequests.length > 0) {

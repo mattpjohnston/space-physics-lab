@@ -10,29 +10,14 @@ An open, modular interactive lab built on **real space mission archives**, teach
 Every exhibit follows three rules:
 1. **Productive Failure first:** Commit to a prediction or mission decision *before* seeing the equations or simulator verdict.
 2. **Physics first, ML second:** Build and verify a real non-ML physical and estimation baseline on original mission data before adding ML, and visualize uncertainty honestly.
-3. **Socratic `learn -> build` loop:** Pair every module with the [`curriculum.md`](./curriculum.md) subskill map (`0–5` mastery) and the shared `SocraticContextPacket` contract (`src/spacelab/learning/contracts.py`) for Socratic tutoring and FSRS retention.
+3. **Socratic `learn -> build` loop:** Pair each module with its active subskill map (`0–5` mastery) and the shared `SocraticContextPacket` contract (`src/spacelab/learning/contracts.py`) for Socratic tutoring and FSRS retention.
 
 ---
 
-## Roadmap: Core 4 Tasting Menu + 4 Phase-2 Deep-Space Exhibits
+## Implemented Lab & Roadmap
 
-### Core 4 (Broad First-Principles Tour Across Space, Physics & ML)
-
-| # | Exhibit | Lenses | Real Archive Data | Core Physics & Engineering | Honest ML / Estimation Role | Plan |
-|---|---|---|---|---|---|---|
-| **1** | **Orbital Mechanics & Mission Budget Lab** *(Milestone A Built)* | `[Physics]` `[Space]` `[ML/Estimation]` | **JPL Horizons** + **NAIF SPICE** + NASA/JPL constants | Two-body motion, vis-viva, Kepler eq., symplectic Verlet vs. RK4 conservation, Hohmann transfers, Tsiolkovsky $\Delta v$ | **Extended Kalman Filter (EKF)** on noisy polar tracking (Joseph form + NEES calibration) | [01-orbital-mechanics-lab.md](./exhibits/01-orbital-mechanics-lab.md) |
-| **2** | **Alien Sky Lab** *(JWST Exoplanets)* | `[Physics]` `[Space]` `[ML/Estimation]` | **STScI MAST** public JWST NIRSpec/NIRISS (`WASP-39 b`, `K2-18 b`) | Photons, blackbodies, transit depth, scale height, Beer-Lambert radiative transfer ($e^{-\tau}$), starspot contamination | Neural Radiative-Transfer Surrogate + Simulation-Based Inference (**Normalizing Flows** + SBC) | [02-alien-sky-lab.md](./exhibits/02-alien-sky-lab.md) |
-| **3** | **Living Moon & Mars Geology Lab** | `[Space]` `[Physics]` `[ML/Estimation]` | **NASA PDS** (`LRO` LOLA/LROC; `MRO` HiRISE/CTX/CRISM) + **ESA PSA** (*Mars Express*, *ExoMars TGO*) | Impact crater chronology, polar shadow illumination geometry, regolith thermals, mineral reflectance spectra | **PyTorch -> ONNX** Crater Morphometry & **Terrain Relative Navigation (TRN)** hazard uncertainty maps | [03-living-moon-mars-geology.md](./exhibits/03-living-moon-mars-geology.md) |
-| **4** | **Spacecraft Attitude & Control Sandbox** | `[Physics]` `[Space]` `[ML/Estimation]` | Analytical rigid-body ground truth + open CubeSat benchmarks | $SO(3)$ quaternions, inertia tensors, Dzhanibekov instability, PID vs. LQR, wheel saturation | **Multiplicative EKF (MEKF)** baseline + RL vs. LQR safety & reward-hacking stress test | [04-attitude-control-lab.md](./exhibits/04-attitude-control-lab.md) |
-
-### Phase 2 (Deep-Space & Observational Frontiers)
-
-| # | Exhibit | Real Archive Data | Core Physics | ML Paradigm | Plan |
-|---|---|---|---|---|---|
-| **5** | **3D Living Sun & Storm Forecaster** | **Stanford JSOC** (SDO AIA/HMI) + STEREO + **NOAA SWPC** | Optically thin plasma, Zeeman magnetograms, magnetic reconnection | Physics-informed `SuNeRF` + chronological flare forecasting | [05-living-sun.md](./exhibits/05-living-sun.md) |
-| **6** | **Image a Black Hole** *(EHT M87\* & Sgr A\*)* | **CyVerse EHT** calibrated `(u, v)` visibilities | Wave diffraction ($\lambda/D$), 2D Fourier interferometry, black hole shadows | `PRIMO` + Diffusion/Flow posterior uncertainty maps | [06-black-hole-imaging.md](./exhibits/06-black-hole-imaging.md) |
-| **7** | **Spacetime Chirp Lab** *(LIGO / Virgo)* | **GWOSC** open strain HDF5 (`GW150914`, `GW170817`, O4) | Q-transform spectrograms, matched filtering, binary GR inspiral | Gravity Spy CNN glitch classifier + fast `DINGO` SBI | [07-spacetime-chirp.md](./exhibits/07-spacetime-chirp.md) |
-| **8** | **Dark Matter Einstein-Ring Lab** | Public **HST / JWST / Euclid** strong lenses | Gravitational lensing, Einstein radius, NFW dark matter halos | Differentiable ray-tracing + neural lens inversion | [08-dark-matter-lensing.md](./exhibits/08-dark-matter-lensing.md) |
+- **Implemented — Lab 1: Orbital Mechanics & Mission Budget Lab** ([01-orbital-mechanics-lab.md](./exhibits/01-orbital-mechanics-lab.md)): Two-body motion, vis-viva, Kepler's eq., symplectic Verlet vs. RK4 conservation, Hohmann transfers, Tsiolkovsky $\Delta v$, and Joseph-form EKF on noisy polar tracking.
+- **Planned Roadmap (Labs 2–8):** Tracked on the **[Principia — Interactive Labs Project Board](https://github.com/users/mattpjohnston/projects/1)** (including [Lab 2: Alien Sky JWST](https://github.com/mattpjohnston/space-physics-lab/issues/3), [Lab 3: Living Moon & Mars Geology](https://github.com/mattpjohnston/space-physics-lab/issues/4), and [Labs 4–8](https://github.com/mattpjohnston/space-physics-lab/issues/6)).
 
 ---
 

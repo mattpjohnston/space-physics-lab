@@ -9,7 +9,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "First-principles Space, Physics, and Scientific ML interactive laboratories grounded in NASA, ESA, and JPL archives.",
+          "First-principles Space, Physics, and Scientific ML interactive observatory grounded in NASA, ESA, and JPL archives.",
       },
     ],
     links: [
@@ -17,11 +17,11 @@ export const Route = createRootRoute({
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap",
       },
       { rel: "stylesheet", href: appCss },
     ],
-    title: "Space & Physics Lab — Orbital Mechanics & Kalman Estimation",
+    title: "Principia Observatory — Orbital Mechanics & Kalman Estimation",
   }),
   component: RootDocument,
 });
