@@ -8,6 +8,12 @@ export interface SpaceTopBarProps {
   readonly extraControls?: ReactNode;
 }
 
+const ROUTE_SUBTITLES: Record<SpaceTopBarProps["activeRoute"], string> = {
+  home: "Platform Guide",
+  lab1: "Lab 1 Orbital Mechanics",
+  sandbox: "Open Physics Sandbox",
+};
+
 export function SpaceTopBar(props: SpaceTopBarProps) {
   return (
     <header className="top-rail">
@@ -15,22 +21,33 @@ export function SpaceTopBar(props: SpaceTopBarProps) {
         <Link to="/" className="brand-title">
           Principia Observatory
         </Link>
-        <span className="brand-sub">Lab 01 · Orbital Mechanics</span>
+        <span className="brand-sub">{ROUTE_SUBTITLES[props.activeRoute]}</span>
       </div>
 
       <nav className="rail-controls" aria-label="Observatory navigation">
-        <Link to="/" className="nav-link" data-active={props.activeRoute === "home"}>
-          Observatory
+        <Link
+          to="/"
+          className="nav-link"
+          data-active={props.activeRoute === "home"}
+          aria-current={props.activeRoute === "home" ? "page" : undefined}
+        >
+          Guide
         </Link>
         <Link
           to="/labs/orbital-mechanics"
           className="nav-link"
           data-active={props.activeRoute === "lab1"}
+          aria-current={props.activeRoute === "lab1" ? "page" : undefined}
         >
-          Essay Lab
+          Lab 1 Orbits
         </Link>
-        <Link to="/sandbox" className="nav-link" data-active={props.activeRoute === "sandbox"}>
-          Flight Deck
+        <Link
+          to="/sandbox"
+          className="nav-link"
+          data-active={props.activeRoute === "sandbox"}
+          aria-current={props.activeRoute === "sandbox" ? "page" : undefined}
+        >
+          Sandbox
         </Link>
 
         {props.extraControls}

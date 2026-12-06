@@ -9,7 +9,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "First-principles Space, Physics, and Scientific ML interactive observatory grounded in NASA, ESA, and JPL archives.",
+          "Interactive Space, Physics, Data Science, and Scientific ML observatory built on NASA, ESA, and JPL mission constants.",
       },
     ],
     links: [
@@ -21,7 +21,7 @@ export const Route = createRootRoute({
       },
       { rel: "stylesheet", href: appCss },
     ],
-    title: "Principia Observatory — Orbital Mechanics & Kalman Estimation",
+    title: "Principia Observatory | Space, Physics and Scientific ML",
   }),
   component: RootDocument,
 });

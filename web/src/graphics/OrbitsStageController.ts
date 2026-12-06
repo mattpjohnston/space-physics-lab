@@ -53,6 +53,8 @@ export interface StageSceneUpdate {
   readonly transferStates?: Float64Array;
   readonly truthStates?: Float64Array;
   readonly rawXY?: Float64Array;
+  readonly stationXY?: Float64Array;
+  readonly hasMeasurement?: Uint8Array;
   readonly estStates?: Float64Array;
   readonly covEllipses?: Float64Array;
   readonly meanNees?: number;
@@ -69,6 +71,10 @@ interface StaticHudAnchor {
 
 const AU_KM = EARTH.semiMajorAxisKm ?? 149597870.7;
 const EKF_UNIT_KM = 10000.0;
+
+function wellHeight(rUnit: number): number {
+  return -0.44 / Math.max(0.24, rUnit);
+}
 
 function disposeGroupContents(group: Group): void {
   group.traverse((obj) => {
@@ -149,16 +155,24 @@ export class OrbitsStageController {
   private readonly starPoints: Points;
 
   private craftMesh: Group | null = null;
+  private truthDotMesh: Mesh | null = null;
+  private stationDotMesh: Mesh | null = null;
   private covDiscGroup: Group | null = null;
   private radarBeamLine: Line | null = null;
   private radarBeamPositions: Float32Array | null = null;
   private animPath: Float32Array | null = null;
+  private animTruthPos: Float32Array | null = null;
   private animRawPos: Float32Array | null = null;
+  private animStationPos: Float32Array | null = null;
+  private animHasMeas: Uint8Array | null = null;
   private animSpeeds: Float32Array | null = null;
+  private animSpeedMin = 0;
+  private animSpeedSpan = 1;
   private animCov: Float32Array | null = null;
   private currentMission: StageMission = "hohmann";
   private currentIsDark = true;
   private currentMeanNees = 4.0;
+  private currentHasMeasurement = true;
   private showHudLabels = true;
   private staticAnchors: StaticHudAnchor[] = [];
 
@@ -374,14 +388,25 @@ export class OrbitsStageController {
     disposeGroupContents(this.dynamicGroup);
     disposeGroupContents(this.craftGroup);
     this.craftMesh = null;
+    this.truthDotMesh = null;
+    this.stationDotMesh = null;
     this.covDiscGroup = null;
     this.radarBeamLine = null;
     this.radarBeamPositions = null;
+    this.animPath = null;
+    this.animTruthPos = null;
     this.animRawPos = null;
+    this.animStationPos = null;
+    this.animHasMeas = null;
+    this.animSpeeds = null;
+    this.animCov = null;
+    this.animSpeedMin = 0;
+    this.animSpeedSpan = 1;
     this.staticAnchors = [];
     this.currentMission = data.mission;
     this.currentIsDark = data.isDark;
     this.currentMeanNees = data.meanNees ?? 4.0;
+    this.currentHasMeasurement = true;
     this.showHudLabels = data.showHudLabels ?? true;
     this.starPoints.visible = data.isDark;
 
@@ -452,15 +477,16 @@ export class OrbitsStageController {
       this.dynamicGroup.add(new Mesh(new SphereGeometry(coronaRadius, 32, 24), coronaMat));
     }
 
-    // 2. Luminous TubeGeometry orbital ribbons
+    // 2. Luminous TubeGeometry orbital ribbons matched to equipotential depth
     for (const [radius, col] of [
       [r1Unit, colors.cyanColor],
       [r2Unit, colors.vermilionColor],
     ] as const) {
+      const yLevel = data.showGravityWell ? wellHeight(radius) : 0;
       const pts: Vector3[] = [];
       for (let i = 0; i < 64; i++) {
         const th = (i / 64) * Math.PI * 2;
-        pts.push(new Vector3(radius * Math.cos(th), 0, radius * Math.sin(th)));
+        pts.push(new Vector3(radius * Math.cos(th), yLevel, -radius * Math.sin(th)));
       }
       const curve = new CatmullRomCurve3(pts, true);
       const orbitTube = new Mesh(
@@ -478,8 +504,7 @@ export class OrbitsStageController {
       for (let i = 0; i < pos.count; i++) {
         const vx = pos.getX(i);
         const vz = pos.getZ(i);
-        const r = Math.max(0.24, Math.hypot(vx, vz));
-        pos.setY(i, -0.46 / r + 0.14);
+        pos.setY(i, wellHeight(Math.hypot(vx, vz)));
       }
       planeGeo.computeVertexNormals();
 
@@ -508,22 +533,27 @@ export class OrbitsStageController {
       this.dynamicGroup.add(new Mesh(planeGeo, funnelMat));
     }
 
-    // 4. Hohmann transfer tube + equal-time Kepler ticks
+    // 4. Hohmann transfer tube + equal-time Kepler ticks (North-up Z = -y)
     if (data.transferStates && data.transferStates.length >= 8) {
       const count = data.transferStates.length / 4;
       const curvePts: Vector3[] = [];
       const tickPositions: number[] = [];
       const pathArr = new Float32Array(count * 3);
       const speeds = new Float32Array(count);
+      let minS = Infinity;
+      let maxS = 0;
 
       for (let i = 0; i < count; i++) {
         const b = i * 4;
         const x = data.transferStates[b] * scale;
-        const z = data.transferStates[b + 1] * scale;
-        const y = data.showGravityWell ? -0.46 / Math.max(0.24, Math.hypot(x, z)) + 0.155 : 0.01;
+        const z = -data.transferStates[b + 1] * scale;
+        const y = data.showGravityWell ? wellHeight(Math.hypot(x, z)) + 0.01 : 0.01;
         const vx = data.transferStates[b + 2];
         const vy = data.transferStates[b + 3];
-        speeds[i] = Math.hypot(vx, vy);
+        const spd = Math.hypot(vx, vy);
+        speeds[i] = spd;
+        if (spd < minS) minS = spd;
+        if (spd > maxS) maxS = spd;
 
         pathArr[i * 3] = x;
         pathArr[i * 3 + 1] = y;
@@ -556,11 +586,16 @@ export class OrbitsStageController {
 
       this.animPath = pathArr;
       this.animSpeeds = speeds;
+      this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
+      this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
       this.animCov = null;
       this.spawnSpacecraft(colors.cyanColor);
     }
 
-    // 5. Departure & target planetary nodes with burn halos
+    // 5. Departure & target planetary nodes seated on their equipotential orbits
+    const earthY = data.showGravityWell ? wellHeight(r1Unit) : 0;
+    const marsY = data.showGravityWell ? wellHeight(r2Unit) : 0;
+
     const earthDot = new Mesh(
       new SphereGeometry(0.052, 20, 16),
       new MeshStandardMaterial({
@@ -570,7 +605,7 @@ export class OrbitsStageController {
         roughness: 0.3,
       }),
     );
-    earthDot.position.set(r1Unit, 0, 0);
+    earthDot.position.set(r1Unit, earthY, 0);
 
     const burn1Halo = new Mesh(
       new RingGeometry(0.07, 0.095, 32),
@@ -582,7 +617,7 @@ export class OrbitsStageController {
       }),
     );
     burn1Halo.rotation.x = -Math.PI / 2;
-    burn1Halo.position.set(r1Unit, 0.01, 0);
+    burn1Halo.position.set(r1Unit, earthY + 0.01, 0);
 
     const marsDot = new Mesh(
       new SphereGeometry(0.044, 20, 16),
@@ -593,7 +628,7 @@ export class OrbitsStageController {
         roughness: 0.4,
       }),
     );
-    marsDot.position.set(-r2Unit, 0, 0);
+    marsDot.position.set(-r2Unit, marsY, 0);
 
     const burn2Halo = new Mesh(
       new RingGeometry(0.064, 0.088, 32),
@@ -605,18 +640,24 @@ export class OrbitsStageController {
       }),
     );
     burn2Halo.rotation.x = -Math.PI / 2;
-    burn2Halo.position.set(-r2Unit, 0.01, 0);
+    burn2Halo.position.set(-r2Unit, marsY + 0.01, 0);
 
     this.dynamicGroup.add(earthDot, burn1Halo, marsDot, burn2Halo);
 
     this.staticAnchors = [
       { x: 0, y: 0.22, z: 0, text: "Sun", accent: "gold" },
-      { x: r1Unit, y: 0.16, z: 0, text: "Earth · 1.00 AU · Δv1", accent: "cyan" },
+      {
+        x: r1Unit,
+        y: earthY + 0.16,
+        z: 0,
+        text: `Departure ${(data.r1Km / AU_KM).toFixed(2)} AU`,
+        accent: "cyan",
+      },
       {
         x: -r2Unit,
-        y: 0.16,
+        y: marsY + 0.16,
         z: 0,
-        text: `Target · ${(data.r2Km / AU_KM).toFixed(2)} AU · Δv2`,
+        text: `Target ${(data.r2Km / AU_KM).toFixed(2)} AU`,
         accent: "vermilion",
       },
     ];
@@ -687,45 +728,76 @@ export class OrbitsStageController {
     atmoMat.blending = AdditiveBlending;
     this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit * 1.065, 48, 32), atmoMat));
 
-    // 3. Equatorial polar radar ground station beacon
+    // 3. Rotating equatorial topocentric radar station beacon
     const stationDot = new Mesh(
-      new SphereGeometry(0.028, 14, 10),
+      new SphereGeometry(0.032, 14, 10),
       new MeshStandardMaterial({
         color: colors.goldColor,
         emissive: colors.goldColor,
         emissiveIntensity: 1.0,
       }),
     );
-    stationDot.position.set(earthRadiusUnit, 0.02, 0);
-    this.dynamicGroup.add(stationDot);
+    stationDot.position.set(0, 0.02, -earthRadiusUnit);
+    this.stationDotMesh = stationDot;
+    this.craftGroup.add(stationDot);
 
     if (data.truthStates && data.rawXY && data.estStates) {
       const count = data.truthStates.length / 4;
       const truthPts: Vector3[] = [];
+      const truthPos = new Float32Array(count * 3);
+      const rawVisiblePts: number[] = [];
       const rawPos = new Float32Array(count * 3);
+      const stationPos = new Float32Array(count * 3);
+      const hasMeas = data.hasMeasurement
+        ? new Uint8Array(data.hasMeasurement)
+        : new Uint8Array(count).fill(1);
       const estPos = new Float32Array(count * 3);
       const estCurvePts: Vector3[] = [];
       const speeds = new Float32Array(count);
+      let minS = Infinity;
+      let maxS = 0;
 
       for (let i = 0; i < count; i++) {
         const b4 = i * 4;
         const b2 = i * 2;
         const tx = data.truthStates[b4] * scale;
-        const tz = data.truthStates[b4 + 1] * scale;
-        if (i % 4 === 0 || i === count - 1) truthPts.push(new Vector3(tx, 0, tz));
+        const tz = -data.truthStates[b4 + 1] * scale;
+        truthPos[i * 3] = tx;
+        truthPos[i * 3 + 1] = 0.01;
+        truthPos[i * 3 + 2] = tz;
+        if (i % 4 === 0 || i === count - 1) truthPts.push(new Vector3(tx, 0.01, tz));
 
-        rawPos[i * 3] = data.rawXY[b2] * scale;
+        if (data.stationXY) {
+          stationPos[i * 3] = data.stationXY[b2] * scale;
+          stationPos[i * 3 + 1] = 0.02;
+          stationPos[i * 3 + 2] = -data.stationXY[b2 + 1] * scale;
+        } else {
+          stationPos[i * 3] = 0;
+          stationPos[i * 3 + 1] = 0.02;
+          stationPos[i * 3 + 2] = -earthRadiusUnit;
+        }
+
+        const rx = data.rawXY[b2] * scale;
+        const rz = -data.rawXY[b2 + 1] * scale;
+        const visible = hasMeas[i] === 1 && Number.isFinite(rx) && Number.isFinite(rz);
+        rawPos[i * 3] = visible ? rx : stationPos[i * 3];
         rawPos[i * 3 + 1] = 0.008;
-        rawPos[i * 3 + 2] = data.rawXY[b2 + 1] * scale;
+        rawPos[i * 3 + 2] = visible ? rz : stationPos[i * 3 + 2];
+        if (visible) {
+          rawVisiblePts.push(rx, 0.008, rz);
+        }
 
         const ex = data.estStates[b4] * scale;
-        const ez = data.estStates[b4 + 1] * scale;
+        const ez = -data.estStates[b4 + 1] * scale;
         estPos[i * 3] = ex;
         estPos[i * 3 + 1] = 0.012;
         estPos[i * 3 + 2] = ez;
         if (i % 4 === 0 || i === count - 1) estCurvePts.push(new Vector3(ex, 0.012, ez));
 
-        speeds[i] = Math.hypot(data.estStates[b4 + 2], data.estStates[b4 + 3]);
+        const spd = Math.hypot(data.estStates[b4 + 2], data.estStates[b4 + 3]);
+        speeds[i] = spd;
+        if (spd < minS) minS = spd;
+        if (spd > maxS) maxS = spd;
       }
 
       if (truthPts.length >= 2) {
@@ -737,19 +809,21 @@ export class OrbitsStageController {
         );
       }
 
-      const rawGeo = new BufferGeometry();
-      rawGeo.setAttribute("position", new BufferAttribute(rawPos, 3));
-      this.dynamicGroup.add(
-        new Points(
-          rawGeo,
-          new PointsMaterial({
-            color: colors.goldColor,
-            size: 0.032,
-            transparent: true,
-            opacity: 0.68,
-          }),
-        ),
-      );
+      if (rawVisiblePts.length > 0) {
+        const rawGeo = new BufferGeometry();
+        rawGeo.setAttribute("position", new BufferAttribute(new Float32Array(rawVisiblePts), 3));
+        this.dynamicGroup.add(
+          new Points(
+            rawGeo,
+            new PointsMaterial({
+              color: colors.goldColor,
+              size: 0.032,
+              transparent: true,
+              opacity: 0.72,
+            }),
+          ),
+        );
+      }
 
       const neesAlert = (data.meanNees ?? 4.0) > 10.0;
       const trackCol = neesAlert ? colors.vermilionColor : colors.cyanColor;
@@ -763,11 +837,11 @@ export class OrbitsStageController {
         );
       }
 
-      // Sweeping ground radar tracking beam
+      // Sweeping ground radar tracking beam (hidden during Earth-horizon blackout)
       const beamPositions = new Float32Array([
-        earthRadiusUnit,
-        0.02,
-        0,
+        stationPos[0],
+        stationPos[1],
+        stationPos[2],
         rawPos[0],
         rawPos[1],
         rawPos[2],
@@ -779,13 +853,22 @@ export class OrbitsStageController {
         new LineBasicMaterial({
           color: colors.goldColor,
           transparent: true,
-          opacity: 0.85,
+          opacity: 0.88,
         }),
       );
       this.radarBeamPositions = beamPositions;
       this.craftGroup.add(this.radarBeamLine);
 
-      // Translucent filled 3-sigma uncertainty disc + crisp perimeter ring
+      // True spacecraft marker so divergence from shrunk overconfident 3-sigma ellipse is directly visible
+      const truthDot = new Mesh(
+        new SphereGeometry(0.022, 12, 10),
+        new MeshBasicMaterial({ color: 0xf8fafc }),
+      );
+      truthDot.position.set(truthPos[0], truthPos[1], truthPos[2]);
+      this.truthDotMesh = truthDot;
+      this.craftGroup.add(truthDot);
+
+      // Translucent filled 3-sigma uncertainty disc + crisp perimeter ring (18x magnified proportion)
       const discGroup = new Group();
       const fillGeo = new CircleGeometry(1.0, 48);
       fillGeo.rotateX(-Math.PI / 2);
@@ -809,14 +892,17 @@ export class OrbitsStageController {
       this.craftGroup.add(discGroup);
 
       this.animPath = estPos;
+      this.animTruthPos = truthPos;
       this.animRawPos = rawPos;
+      this.animStationPos = stationPos;
+      this.animHasMeas = hasMeas;
       this.animSpeeds = speeds;
+      this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
+      this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
       this.animCov = data.covEllipses ? new Float32Array(data.covEllipses) : null;
       this.spawnSpacecraft(trackCol);
 
-      this.staticAnchors = [
-        { x: earthRadiusUnit, y: 0.12, z: 0, text: "Ground Radar", accent: "gold" },
-      ];
+      this.staticAnchors = [];
     }
   }
 
@@ -912,20 +998,33 @@ export class OrbitsStageController {
       drawPill(anchor.x, anchor.y, anchor.z, anchor.text, anchor.accent, -10);
     }
 
+    if (this.currentMission === "ekf" && this.stationDotMesh) {
+      drawPill(
+        this.stationDotMesh.position.x,
+        this.stationDotMesh.position.y + 0.1,
+        this.stationDotMesh.position.z,
+        this.currentHasMeasurement ? "Surface Radar" : "Surface Radar (Blackout)",
+        "gold",
+        -10,
+      );
+    }
+
     if (hasCraft) {
       if (this.currentMission === "hohmann" && craftSpeedKmS !== null) {
-        drawPill(craftX, craftY, craftZ, `Craft · ${craftSpeedKmS.toFixed(1)} km/s`, "cyan", -16);
+        drawPill(craftX, craftY, craftZ, `Craft ${craftSpeedKmS.toFixed(1)} km/s`, "cyan", -16);
       } else if (this.currentMission === "ekf") {
         const tag =
           this.currentMeanNees > 10
             ? `Divergent 3σ (NEES ${this.currentMeanNees.toFixed(1)})`
-            : "EKF · 3σ Ellipse";
+            : this.currentHasMeasurement
+              ? "EKF 3σ Ellipse (18x)"
+              : "Predict Only (Blackout)";
         drawPill(
           craftX,
           craftY,
           craftZ,
           tag,
-          this.currentMeanNees > 10 ? "vermilion" : "cyan",
+          this.currentMeanNees > 10 ? "vermilion" : this.currentHasMeasurement ? "cyan" : "gold",
           -18,
         );
       }
@@ -933,6 +1032,8 @@ export class OrbitsStageController {
   }
 
   private startLoop(): void {
+    const reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
     const tick = (now: number) => {
       if (this.disposed) return;
       this.rafId = window.requestAnimationFrame(tick);
@@ -942,11 +1043,14 @@ export class OrbitsStageController {
         return;
       }
 
+      const reduced = reduceMotionQuery.matches;
       const dt = this.lastTimestamp > 0 ? Math.min(0.05, (now - this.lastTimestamp) / 1000) : 0.016;
       this.lastTimestamp = now;
 
-      this.starPoints.rotation.y += dt * 0.008;
-      this.updateCameraTransform(1.0 - Math.exp(-4.5 * dt));
+      if (!reduced) {
+        this.starPoints.rotation.y += dt * 0.008;
+      }
+      this.updateCameraTransform(reduced ? 1.0 : 1.0 - Math.exp(-4.5 * dt));
 
       let speedKmS: number | null = null;
       let cx = 0;
@@ -957,7 +1061,7 @@ export class OrbitsStageController {
       if (this.animPath && this.craftMesh) {
         const count = this.animPath.length / 3;
         if (count > 1) {
-          this.animProgress = (this.animProgress + dt * 0.14) % 1.0;
+          this.animProgress = reduced ? 0.28 : (this.animProgress + dt * 0.14) % 1.0;
           const idx = Math.min(count - 1, Math.floor(this.animProgress * count));
           const b = idx * 3;
           cx = this.animPath[b];
@@ -966,37 +1070,61 @@ export class OrbitsStageController {
           this.craftMesh.position.set(cx, cy, cz);
           hasCraft = true;
 
+          if (this.truthDotMesh && this.animTruthPos) {
+            this.truthDotMesh.position.set(
+              this.animTruthPos[b],
+              this.animTruthPos[b + 1],
+              this.animTruthPos[b + 2],
+            );
+          }
+
+          if (this.stationDotMesh && this.animStationPos) {
+            this.stationDotMesh.position.set(
+              this.animStationPos[b],
+              this.animStationPos[b + 1],
+              this.animStationPos[b + 2],
+            );
+          }
+
+          const hasMeas = this.animHasMeas ? this.animHasMeas[idx] === 1 : true;
+          this.currentHasMeasurement = hasMeas;
+
           if (this.animSpeeds) {
             speedKmS = this.animSpeeds[idx];
             if (this.onSpeedSample) {
-              let maxS = 0;
-              let minS = Infinity;
-              for (let i = 0; i < this.animSpeeds.length; i++) {
-                if (this.animSpeeds[i] > maxS) maxS = this.animSpeeds[i];
-                if (this.animSpeeds[i] < minS) minS = this.animSpeeds[i];
-              }
-              const span = Math.max(1e-6, maxS - minS);
-              this.onSpeedSample((speedKmS - minS) / span);
+              this.onSpeedSample((speedKmS - this.animSpeedMin) / this.animSpeedSpan);
             }
           }
 
-          if (this.radarBeamLine && this.radarBeamPositions && this.animRawPos) {
-            this.radarBeamPositions[3] = this.animRawPos[b];
-            this.radarBeamPositions[4] = this.animRawPos[b + 1];
-            this.radarBeamPositions[5] = this.animRawPos[b + 2];
-            const beamAttr = this.radarBeamLine.geometry.getAttribute(
-              "position",
-            ) as BufferAttribute;
-            beamAttr.needsUpdate = true;
+          if (
+            this.radarBeamLine &&
+            this.radarBeamPositions &&
+            this.animRawPos &&
+            this.animStationPos
+          ) {
+            this.radarBeamLine.visible = hasMeas;
+            if (hasMeas) {
+              this.radarBeamPositions[0] = this.animStationPos[b];
+              this.radarBeamPositions[1] = this.animStationPos[b + 1];
+              this.radarBeamPositions[2] = this.animStationPos[b + 2];
+              this.radarBeamPositions[3] = this.animRawPos[b];
+              this.radarBeamPositions[4] = this.animRawPos[b + 1];
+              this.radarBeamPositions[5] = this.animRawPos[b + 2];
+              const beamAttr = this.radarBeamLine.geometry.getAttribute(
+                "position",
+              ) as BufferAttribute;
+              beamAttr.needsUpdate = true;
+            }
           }
 
           if (this.covDiscGroup && this.animCov) {
-            const scale = (1.0 / EKF_UNIT_KM) * 3.5;
-            const a = Math.max(0.025, this.animCov[b] * scale);
-            const bAxis = Math.max(0.025, this.animCov[b + 1] * scale);
+            // Unclamped proportional 3-sigma Mahalanobis ellipse (18x visual scale so growth & sabotage are visible)
+            const scale = (1.0 / EKF_UNIT_KM) * 18.0;
+            const a = Math.max(0.004, this.animCov[b] * scale);
+            const bAxis = Math.max(0.004, this.animCov[b + 1] * scale);
             const ang = this.animCov[b + 2];
             this.covDiscGroup.position.set(cx, cy + 0.015, cz);
-            this.covDiscGroup.rotation.y = -ang;
+            this.covDiscGroup.rotation.y = ang;
             this.covDiscGroup.scale.set(a, 1, bAxis);
           }
         }

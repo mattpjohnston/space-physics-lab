@@ -32,7 +32,7 @@ MARS = CelestialBody(
 MOON = CelestialBody(
     name="Moon",
     mu_km3_s2=4902.800066,
-    radius_km=1737.4,
+    radius_km=1738.1,  # Equatorial radius matching Earth and Mars convention.
     semi_major_axis_km=384400.0,
 )
 
@@ -137,11 +137,11 @@ def solve_kepler_equation(
     tol: float = 1e-12,
     max_iter: int = 50,
 ) -> float:
-    """Solve M = E - e*sin(E) for elliptical orbits (0 <= e < 1) via Newton-Raphson."""
+    """Solve M = E - e*sin(E) for elliptical orbits (0 <= e < 1) via Halley's method."""
     if not math.isfinite(mean_anomaly_rad):
         msg = f"mean_anomaly_rad must be finite, got {mean_anomaly_rad}"
         raise ValueError(msg)
-    if not (0.0 <= eccentricity < 1.0):
+    if not math.isfinite(eccentricity) or not (0.0 <= eccentricity < 1.0):
         msg = f"eccentricity must satisfy 0 <= e < 1, got {eccentricity}"
         raise ValueError(msg)
     _validate_positive(tol, "tol")
@@ -150,21 +150,23 @@ def solve_kepler_equation(
         raise ValueError(msg)
 
     two_pi = 2.0 * math.pi
-    turns = math.floor(mean_anomaly_rad / two_pi)
+    turns = math.floor((mean_anomaly_rad + math.pi) / two_pi)
     m_wrapped = mean_anomaly_rad - turns * two_pi
 
     if m_wrapped == 0.0:
         return turns * two_pi
 
-    e_anom = m_wrapped if eccentricity < 0.8 else math.pi
+    e_anom = m_wrapped if eccentricity < 0.8 else math.copysign(math.pi, m_wrapped)
     for _ in range(max_iter):
-        f_val = e_anom - eccentricity * math.sin(e_anom) - m_wrapped
-        if abs(f_val) <= tol:
-            return turns * two_pi + e_anom
-        fp_val = 1.0 - eccentricity * math.cos(e_anom)
-        step = f_val / fp_val
+        sin_e = math.sin(e_anom)
+        cos_e = math.cos(e_anom)
+        f_val = e_anom - eccentricity * sin_e - m_wrapped
+        fp_val = 1.0 - eccentricity * cos_e
+        fpp_val = eccentricity * sin_e
+        denom = 2.0 * fp_val * fp_val - f_val * fpp_val
+        step = (2.0 * f_val * fp_val) / denom if denom != 0.0 else f_val / fp_val
         e_anom -= step
-        if abs(step) <= tol:
+        if abs(step) <= tol * (1.0 + abs(e_anom)):
             return turns * two_pi + e_anom
 
     msg = f"Kepler solver failed to converge in {max_iter} iterations (e={eccentricity})"

@@ -1,4 +1,4 @@
-export type EntryLens = "physics" | "space" | "ml_estimation";
+export type EntryLens = "physics" | "space" | "ml_estimation" | "python_simulation";
 
 export interface AuthoritativeSource {
   readonly title: string;
@@ -67,10 +67,10 @@ export const LAB1_SOURCES: readonly AuthoritativeSource[] = [
 export const LAB1_CROSS_LAB_LINKS: readonly CrossLabLink[] = [
   {
     targetProject: "f1-strategy-lab",
-    topicSlug: "ch2-pace",
-    label: "Linear Kalman Tyre-Wear & Fuel-Burn Filter (M1-v2)",
+    topicSlug: "labs/pit-strategy",
+    label: "Linear Kalman tyre and fuel filter (M1-v2)",
     whyVisit:
-      "Compare nonlinear orbital EKF + gravity-gradient Jacobians against linear online Bayesian Kalman filtering for tyre degradation.",
+      "Compare nonlinear orbital EKF and gravity-gradient Jacobians against linear online Bayesian Kalman filtering for tyre degradation.",
     url: "https://github.com/mattpjohnston/f1-strategy-lab",
   },
 ];

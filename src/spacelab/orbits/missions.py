@@ -9,7 +9,11 @@ from spacelab.learning.contracts import (
     SocraticContextPacket,
     SubskillProgress,
 )
-from spacelab.orbits.ekf import run_orbit_ekf, simulate_polar_measurements
+from spacelab.orbits.ekf import (
+    run_orbit_ekf,
+    sample_initial_estimate,
+    simulate_polar_measurements,
+)
 from spacelab.orbits.physics import (
     EARTH,
     MARS,
@@ -139,7 +143,7 @@ def evaluate_noisy_orbit_ekf_mission(
     committed: bool = True,
 ) -> MissionOutcome:
     """Evaluate EKF orbit determination on an eccentric Earth orbit."""
-    a_km = 10000.0
+    a_km = 16000.0
     ecc = 0.25
     r_perigee = a_km * (1.0 - ecc)
     v_perigee = vis_viva_speed(r_km=r_perigee, a_km=a_km, mu_km3_s2=EARTH.mu_km3_s2)
@@ -156,18 +160,21 @@ def evaluate_noisy_orbit_ekf_mission(
         bearing_sigma_rad=bearing_sigma_rad,
         seed=seed,
     )
+    init_est, init_cov = sample_initial_estimate(truth[0], seed=seed)
     ekf = run_orbit_ekf(
-        truth=truth,
+        initial_state=init_est,
+        initial_cov=init_cov,
         measurements=measurements,
         dt_s=dt_s,
         mu_km3_s2=EARTH.mu_km3_s2,
         range_sigma_km=range_sigma_km,
         bearing_sigma_rad=bearing_sigma_rad,
         process_accel_sigma_km_s2=1e-7,
+        truth=truth,
     )
     mean_nees = sum(ekf.nees) / len(ekf.nees)
     rmse_ratio = ekf.position_rmse_km / ekf.raw_position_rmse_km
-    passed = committed and rmse_ratio < 0.5 and 1.0 < mean_nees < 10.0
+    passed = committed and rmse_ratio < 0.75 and 1.0 < mean_nees < 8.0
 
     score_summary = (
         f"EKF position RMSE={ekf.position_rmse_km:.2f} km vs raw={ekf.raw_position_rmse_km:.2f} km "
@@ -218,7 +225,7 @@ def evaluate_noisy_orbit_ekf_mission(
                     "Compare nonlinear orbital EKF + gravity-gradient Jacobians against "
                     "linear online Bayesian Kalman filtering for tyre degradation."
                 ),
-                url="https://github.com/mattpjohnston/f1-strategy-lab#ch2-pace",
+                url="https://github.com/mattpjohnston/f1-strategy-lab",
             )
         ],
         prompt_question=(

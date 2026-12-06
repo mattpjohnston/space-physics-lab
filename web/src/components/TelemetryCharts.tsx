@@ -107,7 +107,15 @@ export function EkfNeesChart({ nees, meanNees }: EkfNeesChartProps) {
   const padB = 22;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
-  const maxNees = 14.0;
+  let observedPeak = 8.0;
+  if (nees && nees.length > 0) {
+    for (let i = 0; i < nees.length; i++) {
+      if (Number.isFinite(nees[i]) && nees[i] > observedPeak) {
+        observedPeak = nees[i];
+      }
+    }
+  }
+  const maxNees = Math.max(14.0, Math.ceil(observedPeak * 1.15));
 
   const points: string[] = [];
   if (nees && nees.length > 1) {
@@ -125,7 +133,8 @@ export function EkfNeesChart({ nees, meanNees }: EkfNeesChartProps) {
   return (
     <div className="chart-card">
       <h3 className="chart-title">
-        Filter Consistency (NEES Trace · Mean {meanNees.toFixed(2)} / 4.0 DOF)
+        Filter calibration (NEES mean {meanNees.toFixed(2)} vs 4.0 target, peak{" "}
+        {observedPeak.toFixed(1)})
       </h3>
       <svg
         viewBox={`0 0 ${width} ${height}`}

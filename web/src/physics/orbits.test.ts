@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createLocalProgressStore, type StorageLike } from "../lib/progressStore";
 import {
@@ -8,6 +9,7 @@ import {
 } from "../lib/socratic";
 import {
   EARTH,
+  G0_KM_S2,
   MARS,
   SUN,
   eccentricityMagnitude,
@@ -16,6 +18,7 @@ import {
   propellantMassFraction,
   propagateRk4Packed,
   propagateVerletPacked,
+  runEkfFromObservations,
   runOrbitEkfPacked,
   solveKeplerEquation,
   specificAngularMomentum,
@@ -25,11 +28,47 @@ import {
   type State2D,
 } from "./orbits";
 
+interface ParityFixture {
+  readonly hohmann: {
+    readonly r1Km: number;
+    readonly r2Km: number;
+    readonly dv1KmS: number;
+    readonly dv2KmS: number;
+    readonly totalDvKmS: number;
+    readonly transferTimeDays: number;
+  };
+  readonly kepler: ReadonlyArray<{ readonly M: number; readonly e: number; readonly E: number }>;
+  readonly ekf: {
+    readonly dtS: number;
+    readonly muKm3S2: number;
+    readonly rangeSigmaKm: number;
+    readonly bearingSigmaRad: number;
+    readonly processAccelSigmaKmS2: number;
+    readonly initialEst: [number, number, number, number];
+    readonly initialCov: number[];
+    readonly truth: Array<[number, number, number, number]>;
+    readonly observations: Array<{
+      readonly tS: number;
+      readonly stationXKm: number;
+      readonly stationYKm: number;
+      readonly visible: boolean;
+      readonly rangeKm: number | null;
+      readonly bearingRad: number | null;
+    }>;
+    readonly estFinal: [number, number, number, number];
+    readonly covFinal: number[];
+    readonly meanNees: number;
+    readonly positionRmseKm: number;
+    readonly velocityRmseKmS: number;
+  };
+}
+
 describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
-  it("conserves energy and angular momentum over 2 eccentric orbits", () => {
-    const aKm = 12000.0;
+  it("conserves energy and angular momentum above Earth radius over 2 eccentric orbits", () => {
+    const aKm = 15000.0;
     const ecc = 0.5;
     const rPerigee = aKm * (1.0 - ecc);
+    expect(rPerigee).toBeGreaterThan(EARTH.radiusKm + 500);
     const vPerigee = visVivaSpeed(rPerigee, aKm, EARTH.muKm3S2);
     const initial: State2D = { xKm: rPerigee, yKm: 0, vxKmS: 0, vyKmS: vPerigee };
 
@@ -45,21 +84,23 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
       propagateVerletPacked(initial, EARTH.muKm3S2, dtS, steps),
       propagateRk4Packed(initial, EARTH.muKm3S2, dtS, steps),
     ]) {
-      const b = steps * 4;
-      const fin: State2D = {
-        xKm: packed[b],
-        yKm: packed[b + 1],
-        vxKmS: packed[b + 2],
-        vyKmS: packed[b + 3],
-      };
-      const ef = specificOrbitalEnergy(fin, EARTH.muKm3S2);
-      const hf = specificAngularMomentum(fin);
-      expect(Math.abs(ef - e0) / Math.abs(e0)).toBeLessThan(1e-5);
-      expect(Math.abs(hf - h0) / Math.abs(h0)).toBeLessThan(1e-5);
+      for (let i = 0; i <= steps; i += 20) {
+        const b = i * 4;
+        const st: State2D = {
+          xKm: packed[b],
+          yKm: packed[b + 1],
+          vxKmS: packed[b + 2],
+          vyKmS: packed[b + 3],
+        };
+        const ef = specificOrbitalEnergy(st, EARTH.muKm3S2);
+        const hf = specificAngularMomentum(st);
+        expect(Math.abs(ef - e0) / Math.abs(e0)).toBeLessThan(2e-5);
+        expect(Math.abs(hf - h0) / Math.abs(h0)).toBeLessThan(1e-7);
+      }
     }
   });
 
-  it("matches NASA/Curtis Earth->Mars Hohmann transfer", () => {
+  it("matches NASA/Curtis Earth-Mars Hohmann transfer", () => {
     const r1 = EARTH.semiMajorAxisKm;
     const r2 = MARS.semiMajorAxisKm;
     expect(r1).toBeDefined();
@@ -72,36 +113,55 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
     expect(transfer.transferTimeDays).toBeCloseTo(258.9, 0);
   });
 
-  it("solves Kepler equation across eccentricities", () => {
-    for (const ecc of [0.0, 0.2, 0.7, 0.9]) {
-      for (const m of [-1.3, 0.0, 0.45, 2.7, 5.9, 8.1]) {
+  it("solves Kepler equation across eccentricities including near-parabolic edge cases", () => {
+    for (const ecc of [0.0, 0.2, 0.7, 0.9, 0.999999]) {
+      for (const m of [-1.3, -1e-16, 0.0, 1e-10, 0.45, 2.7, 5.9, 8.1]) {
         const eAnom = solveKeplerEquation(m, ecc);
         expect(eAnom - ecc * Math.sin(eAnom)).toBeCloseTo(m, 11);
       }
     }
+    const eParab = solveKeplerEquation(1e-10, 0.999999);
+    expect(Math.abs(eParab - 0.999999 * Math.sin(eParab) - 1e-10)).toBeLessThan(1e-15);
+    expect(() => solveKeplerEquation(1.0, Number.NaN)).toThrow(RangeError);
+    expect(() => solveKeplerEquation(1.0, 0.5, 1e-12, 0)).toThrow(RangeError);
   });
 
-  it("round-trips Tsiolkovsky rocket equation and rejects invalid inputs", () => {
-    const dv = 5.6;
+  it("matches independent Tsiolkovsky textbook identity and rejects invalid domain inputs", () => {
     const isp = 350.0;
+    expect(tsiolkovskyDeltaV(isp, Math.E * 100.0, 100.0)).toBeCloseTo(isp * G0_KM_S2, 11);
+
+    const dv = 5.6;
     const frac = propellantMassFraction(dv, isp);
     const m0 = 1000.0;
     const mf = m0 * (1 - frac);
     expect(tsiolkovskyDeltaV(isp, m0, mf)).toBeCloseTo(dv, 12);
     expect(() => tsiolkovskyDeltaV(isp, 500, 600)).toThrow(RangeError);
     expect(() => solveKeplerEquation(1.0, 1.0)).toThrow(RangeError);
+    expect(() =>
+      propagateVerletPacked({ xKm: 0, yKm: 0, vxKmS: 0, vyKmS: 7 }, EARTH.muKm3S2, 10, 5),
+    ).toThrow(RangeError);
+    expect(() =>
+      runOrbitEkfPacked({
+        aKm: 10000,
+        eccentricity: 0.5,
+        rangeSigmaKm: 25,
+        bearingSigmaRad: 0.002,
+      }),
+    ).toThrow(RangeError);
   });
 
-  it("runs Joseph-form EKF cutting RMSE >50% with calibrated ensemble NEES", () => {
+  it("runs topocentric variational EKF with horizon blackouts and tight 30-seed ensemble NEES", () => {
     const res = runOrbitEkfPacked({
       rangeSigmaKm: 25.0,
       bearingSigmaRad: 0.002,
       seed: 42,
     });
-    expect(res.positionRmseKm).toBeLessThan(res.rawPositionRmseKm * 0.5);
+    expect(res.positionRmseKm).toBeLessThan(res.rawPositionRmseKm * 0.75);
+    expect(res.visibilityFraction).toBeGreaterThan(0.3);
+    expect(res.visibilityFraction).toBeLessThan(0.85);
 
     let sumMeanNees = 0;
-    const seeds = 10;
+    const seeds = 30;
     for (let s = 0; s < seeds; s++) {
       const r = runOrbitEkfPacked({
         rangeSigmaKm: 25.0,
@@ -111,8 +171,53 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
       sumMeanNees += r.meanNees;
     }
     const ensembleMean = sumMeanNees / seeds;
-    expect(ensembleMean).toBeGreaterThan(2.0);
-    expect(ensembleMean).toBeLessThan(7.0);
+    expect(ensembleMean).toBeGreaterThan(3.0);
+    expect(ensembleMean).toBeLessThan(5.2);
+  });
+
+  it("matches Python golden parity fixture within 1e-8 across Hohmann, Kepler, and EKF", () => {
+    const raw = readFileSync(
+      new URL("../../../tests/parity_fixture.json", import.meta.url),
+      "utf8",
+    );
+    const fix = JSON.parse(raw) as ParityFixture;
+
+    const ht = hohmannTransfer(fix.hohmann.r1Km, fix.hohmann.r2Km, SUN.muKm3S2);
+    expect(ht.dv1KmS).toBeCloseTo(fix.hohmann.dv1KmS, 12);
+    expect(ht.dv2KmS).toBeCloseTo(fix.hohmann.dv2KmS, 12);
+    expect(ht.transferTimeDays).toBeCloseTo(fix.hohmann.transferTimeDays, 12);
+
+    for (const k of fix.kepler) {
+      expect(solveKeplerEquation(k.M, k.e)).toBeCloseTo(k.E, 12);
+    }
+
+    const truthFlat = new Float64Array(fix.ekf.truth.length * 4);
+    for (let i = 0; i < fix.ekf.truth.length; i++) {
+      truthFlat.set(fix.ekf.truth[i], i * 4);
+    }
+    const tsEkf = runEkfFromObservations({
+      initialState: {
+        xKm: fix.ekf.initialEst[0],
+        yKm: fix.ekf.initialEst[1],
+        vxKmS: fix.ekf.initialEst[2],
+        vyKmS: fix.ekf.initialEst[3],
+      },
+      initialCov: new Float64Array(fix.ekf.initialCov),
+      observations: fix.ekf.observations,
+      dtS: fix.ekf.dtS,
+      muKm3S2: fix.ekf.muKm3S2,
+      rangeSigmaKm: fix.ekf.rangeSigmaKm,
+      bearingSigmaRad: fix.ekf.bearingSigmaRad,
+      processAccelSigmaKmS2: fix.ekf.processAccelSigmaKmS2,
+      truthStates: truthFlat,
+    });
+    const last = (tsEkf.steps - 1) * 4;
+    expect(tsEkf.estStates[last]).toBeCloseTo(fix.ekf.estFinal[0], 8);
+    expect(tsEkf.estStates[last + 1]).toBeCloseTo(fix.ekf.estFinal[1], 8);
+    expect(tsEkf.estStates[last + 2]).toBeCloseTo(fix.ekf.estFinal[2], 8);
+    expect(tsEkf.estStates[last + 3]).toBeCloseTo(fix.ekf.estFinal[3], 8);
+    expect(tsEkf.positionRmseKm).toBeCloseTo(fix.ekf.positionRmseKm, 8);
+    expect(tsEkf.meanNees).toBeCloseTo(fix.ekf.meanNees, 8);
   });
 
   it("redacts Socratic ground truth before Productive Failure commit and includes CrossLabLink", () => {

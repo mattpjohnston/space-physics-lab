@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-EntryLens = Literal["physics", "space", "ml_estimation"]
+EntryLens = Literal["physics", "space", "ml_estimation", "python_simulation"]
 
 
 class AuthoritativeSource(BaseModel):
@@ -61,7 +61,7 @@ def _format_kv_lines(values: dict[str, float | str]) -> list[str]:
 def export_socratic_markdown(packet: SocraticContextPacket) -> str:
     """Format a Socratic context block, redacting ground truth before prediction commit."""
     lines = [
-        f"### Socratic Context Packet — {packet.lab_id} / {packet.mission_id}",
+        f"### Socratic Context Packet: {packet.lab_id} / {packet.mission_id}",
         f"- **Active lens:** `{packet.active_lens}`",
         f"- **Productive failure committed:** `{packet.productive_failure_committed}`",
         "",
@@ -79,7 +79,7 @@ def export_socratic_markdown(packet: SocraticContextPacket) -> str:
         lines.extend(
             [
                 "**Ground Truth:**",
-                "- _[LOCKED until learner commits a prediction — Productive Failure gate]_",
+                "- _[LOCKED until learner commits a prediction (Productive Failure gate)]_",
                 "",
             ]
         )

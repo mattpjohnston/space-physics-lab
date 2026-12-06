@@ -123,7 +123,7 @@ try {
     throw new Error(`Unexpected canvas dimensions: ${JSON.stringify(canvasBox)}`);
   }
 
-  await page.getByRole("link", { name: /Begin Lab 01/i }).click();
+  await page.getByRole("link", { name: /Start Lab 1/i }).click();
   await page.waitForSelector('[data-beat-index="0"]');
 
   // 2. Essay Lab (/labs/orbital-mechanics): Productive Failure gate locks truth until commit
@@ -132,7 +132,10 @@ try {
     throw new Error("Productive Failure gate leaked Hohmann ground truth before commit.");
   }
 
-  await page.getByRole("button", { name: /Commit Prediction/i }).click();
+  await page.getByRole("button", { name: /Engineer/i }).click();
+  await page.getByRole("button", { name: /Plain English/i }).click();
+
+  await page.getByRole("button", { name: /Commit prediction/i }).click();
   await page.waitForSelector('[data-beat-index="0"] .inline-metrics');
   const postCommitText = await page.locator('[data-beat-index="0"] .inline-metrics').innerText();
   if (!postCommitText.includes("5.594 km/s") || !postCommitText.includes("258.9 days")) {
@@ -183,9 +186,17 @@ try {
   if (!drawerOpen) throw new Error("Mastery <dialog> drawer failed to open.");
   await page.locator("dialog.mastery-drawer").getByRole("button", { name: "Close" }).click();
 
-  // 4. Flight Deck (/sandbox) & Theme persistence across reload
-  await page.getByRole("link", { name: /Flight Deck/i }).first().click();
+  // 4. Sandbox (/sandbox): guided inquiry prompts + theme persistence across reload
+  await page.getByRole("link", { name: /Sandbox/i }).first().click();
   await page.waitForSelector(".sandbox-dock", { timeout: 10000 });
+  await page.getByRole("button", { name: /Expose overconfident noise/i }).click();
+  await page.waitForFunction(
+    () => {
+      const text = document.querySelector(".sandbox-dock")?.textContent ?? "";
+      return text.includes("EKF RMSE") && text.includes("Sabotage: On");
+    },
+    { timeout: 8000 }
+  );
   const dockBox = await page.locator(".sandbox-dock").boundingBox();
   if (!dockBox || dockBox.height > 260) {
     throw new Error(`Sandbox dock unexpectedly oversized: ${JSON.stringify(dockBox)}`);

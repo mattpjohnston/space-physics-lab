@@ -70,6 +70,7 @@ self.onmessage = (event: MessageEvent<OrbitWorkerRequest>) => {
         SUN.muKm3S2,
         dtS,
         req.steps,
+        10,
       );
 
       const earthPeriodDays =
@@ -104,6 +105,8 @@ self.onmessage = (event: MessageEvent<OrbitWorkerRequest>) => {
     self.postMessage(msg, [
       ekf.truthStates.buffer,
       ekf.rawXY.buffer,
+      ekf.stationXY.buffer,
+      ekf.hasMeasurement.buffer,
       ekf.estStates.buffer,
       ekf.covEllipses.buffer,
       ekf.nees.buffer,

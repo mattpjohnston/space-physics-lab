@@ -1,10 +1,16 @@
 """Lab 1: Orbital mechanics, mission budgets, and Kalman orbit determination."""
 
 from spacelab.orbits.ekf import (
+    EARTH_OMEGA_RAD_S,
+    STATION_INIT_ANGLE_RAD,
     EKFResult,
     PolarMeasurement,
+    default_initial_covariance,
+    is_above_horizon,
     run_orbit_ekf,
+    sample_initial_estimate,
     simulate_polar_measurements,
+    station_position_km,
 )
 from spacelab.orbits.missions import (
     MissionOutcome,
@@ -35,9 +41,11 @@ from spacelab.orbits.physics import (
 
 __all__ = [
     "EARTH",
+    "EARTH_OMEGA_RAD_S",
     "G0_KM_S2",
     "MARS",
     "MOON",
+    "STATION_INIT_ANGLE_RAD",
     "SUN",
     "CelestialBody",
     "EKFResult",
@@ -45,19 +53,23 @@ __all__ = [
     "MissionOutcome",
     "PolarMeasurement",
     "State2D",
+    "default_initial_covariance",
     "eccentricity_magnitude",
     "evaluate_mars_hohmann_mission",
     "evaluate_noisy_orbit_ekf_mission",
     "hohmann_transfer",
+    "is_above_horizon",
     "orbital_period",
     "propagate_rk4",
     "propagate_verlet",
     "propellant_mass_fraction",
     "run_orbit_ekf",
+    "sample_initial_estimate",
     "simulate_polar_measurements",
     "solve_kepler_equation",
     "specific_angular_momentum",
     "specific_orbital_energy",
+    "station_position_km",
     "tsiolkovsky_delta_v",
     "vis_viva_speed",
 ]

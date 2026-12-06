@@ -1,20 +1,22 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { OrbitsStageController, StageMission } from "../graphics/OrbitsStageController";
+import { useOrbitWorker } from "../hooks/useOrbitWorker";
 import { createLocalProgressStore } from "../lib/progressStore";
 import { LAB1_CROSS_LAB_LINKS, LAB1_SOURCES, exportSocraticMarkdown } from "../lib/socratic";
 import { OrbitalSonifier } from "../lib/sonification";
 import { useLabTheme } from "../lib/theme";
 import { EARTH, MARS } from "../physics/orbits";
-import type {
-  EkfWorkerPayload,
-  HohmannWorkerPayload,
-  OrbitWorkerRequest,
-  OrbitWorkerResponse,
-} from "../workers/orbits.worker";
 import { SpaceTopBar } from "./SpaceTopBar";
 import { EkfNeesChart, TsiolkovskyChart } from "./TelemetryCharts";
 
 const progressStore = createLocalProgressStore();
+
+interface InquiryPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly question: string;
+  readonly apply: () => void;
+}
 
 function sliderStyle(val: number, min: number, max: number): CSSProperties {
   const pct = Math.min(100, Math.max(0, ((val - min) / (max - min)) * 100));
@@ -24,18 +26,18 @@ function sliderStyle(val: number, min: number, max: number): CSSProperties {
 export function OrbitsLab() {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitsStageController | null>(null);
-  const workerRef = useRef<Worker | null>(null);
   const sonifierRef = useRef<OrbitalSonifier | null>(null);
-  const requestIdRef = useRef(0);
   const stageTitleId = useId();
 
   const { isDark, toggleTheme } = useLabTheme();
+  const { hohmannData, ekfData, workerError, requestHohmann, requestEkf } = useOrbitWorker();
   const [mission, setMission] = useState<StageMission>("hohmann");
   const [sabotageEkf, setSabotageEkf] = useState(false);
   const [showChart, setShowChart] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [showGravityWell, setShowGravityWell] = useState(true);
   const [webGpuReady, setWebGpuReady] = useState<"loading" | "ready" | "fallback">("loading");
+  const [activePromptId, setActivePromptId] = useState<string>("mars-asteroid");
 
   // Mission 1A sliders
   const [targetAu, setTargetAu] = useState(
@@ -47,10 +49,51 @@ export function OrbitsLab() {
   const [rangeSigmaKm, setRangeSigmaKm] = useState(25);
   const [bearingSigmaMrad, setBearingSigmaMrad] = useState(2.0);
   const [eccentricity, setEccentricity] = useState(0.25);
-
-  const [hohmannData, setHohmannData] = useState<HohmannWorkerPayload | null>(null);
-  const [ekfData, setEkfData] = useState<EkfWorkerPayload | null>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
+
+  const inquiryPresets: readonly InquiryPreset[] = [
+    {
+      id: "mars-asteroid",
+      label: "Compare Mars vs Asteroid Belt",
+      question:
+        "Push target radius toward 2.40 AU. Notice how propellant fraction exceeds 80% even before leaving the inner solar system.",
+      apply: () => {
+        setMission("hohmann");
+        setTargetAu(2.4);
+        setIspS(350);
+        setShowGravityWell(true);
+        setShowChart(true);
+      },
+    },
+    {
+      id: "blackout-tracking",
+      label: "Survive horizon blackout",
+      question:
+        "Set eccentricity to 0.35 and watch the yellow radar beam turn off behind Earth while predicted state covariance grows smoothly.",
+      apply: () => {
+        setMission("ekf");
+        setEccentricity(0.35);
+        setRangeSigmaKm(25);
+        setBearingSigmaMrad(2.0);
+        setSabotageEkf(false);
+        setShowChart(true);
+      },
+    },
+    {
+      id: "sabotage-nees",
+      label: "Expose overconfident noise",
+      question:
+        "Enable Sabotage R (0.06x). Compare shrunk 3-sigma ring size against spiking NEES above 40 on the consistency chart.",
+      apply: () => {
+        setMission("ekf");
+        setEccentricity(0.25);
+        setRangeSigmaKm(25);
+        setBearingSigmaMrad(2.0);
+        setSabotageEkf(true);
+        setShowChart(true);
+      },
+    },
+  ];
 
   useEffect(() => {
     void progressStore.setPreference("lastRoute", "/sandbox");
@@ -93,51 +136,34 @@ export function OrbitsLab() {
   }, []);
 
   useEffect(() => {
-    const worker = new Worker(new URL("../workers/orbits.worker.ts", import.meta.url), {
-      type: "module",
-    });
-    workerRef.current = worker;
-    worker.onmessage = (event: MessageEvent<OrbitWorkerResponse>) => {
-      const msg = event.data;
-      if (msg.kind === "hohmann") setHohmannData(msg);
-      else if (msg.kind === "ekf") setEkfData(msg);
-    };
-    return () => {
-      worker.terminate();
-      workerRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const worker = workerRef.current;
-    if (!worker) return;
-    requestIdRef.current += 1;
-    const requestId = requestIdRef.current;
-
     if (mission === "hohmann") {
       const r1Km = EARTH.semiMajorAxisKm ?? 149597870.7;
-      const req: OrbitWorkerRequest = {
-        kind: "hohmann",
-        requestId,
+      requestHohmann({
         r1Km,
         r2Km: r1Km * targetAu,
         ispS,
         steps: 180,
-      };
-      worker.postMessage(req);
+      });
     } else {
-      const req: OrbitWorkerRequest = {
-        kind: "ekf",
-        requestId,
+      requestEkf({
         rangeSigmaKm,
         bearingSigmaRad: bearingSigmaMrad * 1e-3,
         eccentricity,
         seed: 42,
         filterRScale: sabotageEkf ? 0.06 : 1.0,
-      };
-      worker.postMessage(req);
+      });
     }
-  }, [mission, targetAu, ispS, rangeSigmaKm, bearingSigmaMrad, eccentricity, sabotageEkf]);
+  }, [
+    mission,
+    targetAu,
+    ispS,
+    rangeSigmaKm,
+    bearingSigmaMrad,
+    eccentricity,
+    sabotageEkf,
+    requestHohmann,
+    requestEkf,
+  ]);
 
   useEffect(() => {
     const ctrl = controllerRef.current;
@@ -150,8 +176,8 @@ export function OrbitsLab() {
         mission: "hohmann",
         isDark,
         showGravityWell,
-        r1Km,
-        r2Km: r1Km * targetAu,
+        r1Km: hohmannData.transfer.r1Km,
+        r2Km: hohmannData.transfer.r2Km,
         transferStates: hohmannData.transferStates,
       });
     } else if (mission === "ekf" && ekfData) {
@@ -161,9 +187,11 @@ export function OrbitsLab() {
         isDark,
         showGravityWell: false,
         r1Km,
-        r2Km: r1Km * targetAu,
+        r2Km: hohmannData?.transfer.r2Km ?? r1Km * targetAu,
         truthStates: ekfData.ekf.truthStates,
         rawXY: ekfData.ekf.rawXY,
+        stationXY: ekfData.ekf.stationXY,
+        hasMeasurement: ekfData.ekf.hasMeasurement,
         estStates: ekfData.ekf.estStates,
         covEllipses: ekfData.ekf.covEllipses,
         meanNees: ekfData.ekf.meanNees,
@@ -222,6 +250,8 @@ export function OrbitsLab() {
     }
   };
 
+  const activePreset = inquiryPresets.find((p) => p.id === activePromptId) ?? inquiryPresets[0];
+
   return (
     <div className="lab-shell">
       <div className="stage-backdrop" aria-labelledby={stageTitleId}>
@@ -230,7 +260,7 @@ export function OrbitsLab() {
           <div className="stage-fallback">
             {webGpuReady === "loading"
               ? "Initializing Three.js WebGPU flight deck..."
-              : "WebGPU unavailable — analytical telemetry remains active."}
+              : "WebGPU unavailable. Analytical telemetry remains active."}
           </div>
         ) : null}
       </div>
@@ -263,12 +293,33 @@ export function OrbitsLab() {
       />
 
       <main className="sandbox-hud">
-        <h1
-          id={stageTitleId}
-          style={{ position: "absolute", width: "1px", height: "1px", overflow: "hidden" }}
-        >
-          Open-Canvas Flight Deck
+        <h1 id={stageTitleId} className="sr-only">
+          Orbital mechanics and Kalman filter sandbox
         </h1>
+
+        <section className="inquiry-bar" aria-label="Guided inquiry experiments">
+          <div>
+            <span className="track-name">Guided inquiry prompts: </span>
+            <span className="track-desc">{activePreset.question}</span>
+          </div>
+          <div className="inquiry-row">
+            {inquiryPresets.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="lens-pill"
+                aria-pressed={activePromptId === preset.id}
+                onClick={() => {
+                  setActivePromptId(preset.id);
+                  preset.apply();
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          {workerError ? <div className="error-banner">{workerError}</div> : null}
+        </section>
 
         {showChart ? (
           <div
@@ -286,7 +337,7 @@ export function OrbitsLab() {
           </div>
         ) : null}
 
-        {/* Floating bottom dock leaving >85% of the viewport pure 3D cosmos */}
+        {/* Floating bottom dock leaving the 3D scene clear above */}
         <section className="sandbox-dock" aria-label="Flight deck controls">
           <div className="lens-row" role="group" aria-label="Mission switch">
             <button
@@ -295,7 +346,7 @@ export function OrbitsLab() {
               aria-pressed={mission === "hohmann"}
               onClick={() => setMission("hohmann")}
             >
-              1A · Hohmann
+              1A Hohmann
             </button>
             <button
               type="button"
@@ -303,7 +354,7 @@ export function OrbitsLab() {
               aria-pressed={mission === "ekf"}
               onClick={() => setMission("ekf")}
             >
-              1B · Polar EKF
+              1B Polar EKF
             </button>
           </div>
 
@@ -349,7 +400,7 @@ export function OrbitsLab() {
                       checked={showGravityWell}
                       onChange={(e) => setShowGravityWell(e.target.checked)}
                     />{" "}
-                    Isoline −GM/r Well
+                    Isoline -GM/r well
                   </span>
                 </label>
               </>
@@ -373,7 +424,7 @@ export function OrbitsLab() {
                 </label>
                 <label className="slider-row">
                   <span className="slider-head">
-                    <span>Range σr</span>
+                    <span>Range sigma_r</span>
                     <span className="slider-val">{rangeSigmaKm.toFixed(0)} km</span>
                   </span>
                   <input
@@ -389,7 +440,7 @@ export function OrbitsLab() {
                 </label>
                 <label className="slider-row">
                   <span className="slider-head">
-                    <span>Bearing σθ</span>
+                    <span>Bearing sigma_theta</span>
                     <span className="slider-val">{bearingSigmaMrad.toFixed(1)} mrad</span>
                   </span>
                   <input
