@@ -9,9 +9,9 @@ export interface SpaceTopBarProps {
 }
 
 const ROUTE_SUBTITLES: Record<SpaceTopBarProps["activeRoute"], string> = {
-  home: "Platform Guide",
-  lab1: "Lab 1 Orbital Mechanics",
-  sandbox: "Open Physics Sandbox",
+  home: "Curriculum Guide",
+  lab1: "Unit 1 Motion, Gravity & Orbits",
+  sandbox: "Radar & Transfer Sandbox",
 };
 
 export function SpaceTopBar(props: SpaceTopBarProps) {
@@ -39,7 +39,7 @@ export function SpaceTopBar(props: SpaceTopBarProps) {
           data-active={props.activeRoute === "lab1"}
           aria-current={props.activeRoute === "lab1" ? "page" : undefined}
         >
-          Lab 1 Orbits
+          Unit 1 Orbits
         </Link>
         <Link
           to="/sandbox"

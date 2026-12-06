@@ -1,18 +1,11 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
+import { SpaceTopBar } from "../components/SpaceTopBar";
 import type { OrbitsStageController } from "../graphics/OrbitsStageController";
 import { createLocalProgressStore } from "../lib/progressStore";
 import type { EntryLens } from "../lib/socratic";
 import { useLabTheme } from "../lib/theme";
-import {
-  EARTH,
-  MARS,
-  SUN,
-  hohmannTransfer,
-  propagateVerletPacked,
-  visVivaSpeed,
-} from "../physics/orbits";
-import { SpaceTopBar } from "../components/SpaceTopBar";
+import { EARTH, simulateLaunchTrajectory } from "../physics/orbits";
 
 export const Route = createFileRoute("/")({
   component: ObservatoryEntrance,
@@ -31,70 +24,163 @@ interface TrackInfo {
 const LEARNING_TRACKS: readonly TrackInfo[] = [
   {
     id: "space",
-    label: "Space & Astrodynamics",
-    summary: "Orbital transfers, mission delta-v budgets, and solar gravity wells.",
-    startCta: "Start Lab 1 via Space mission",
+    label: "Spaceflight & Astrodynamics",
+    summary: "Launch speeds, orbital transfers, mission velocity budgets, and gravity wells.",
+    startCta: "Start Unit 1: Motion, Gravity & Orbits",
     detail:
-      "Fly an Earth to Mars Hohmann transfer, explore why interplanetary trips wait for launch windows, and compute propellant mass fractions on NASA/JPL constants.",
+      "Start from Newton's mountain cannonball above Earth, discover why circular orbits work, shape ellipses, and compute interplanetary Hohmann transfers on NASA/JPL planetary constants.",
   },
   {
     id: "physics",
     label: "Classical Physics",
-    summary: "Conservation of energy, inverse-square gravity, and symplectic integration.",
-    startCta: "Start Lab 1 via Physics lens",
+    summary: "Inverse-square gravity, conservation of energy and angular momentum, Kepler's laws.",
+    startCta: "Explore Unit 1 via Classical Mechanics",
     detail:
-      "Compare Velocity Verlet against Runge-Kutta integration over multi-orbit loops and watch angular momentum and specific orbital energy hold invariant.",
+      "Watch total specific orbital energy separate bound ellipses from escape hyperbolas while angular momentum speeds spacecraft up at closest approach.",
   },
   {
     id: "ml_estimation",
-    label: "Scientific ML & Estimation",
-    summary: "Extended Kalman Filtering, covariance consistency (NEES), and uncertainty.",
-    startCta: "Start Lab 1 via Estimation lens",
+    label: "Scientific AI & State Estimation",
+    summary: "Kalman filtering across horizon blackouts, physics-informed ML, and inference.",
+    startCta: "Start Unit 1, then test Unit 5 Radar EKF",
     detail:
-      "Recover hidden velocity from noisy surface radar pings across horizon blackouts, then sabotage the noise covariance matrix to watch filter consistency fail.",
+      "Master classical orbits in Unit 1, then step into the open Sandbox to recover spacecraft trajectories from noisy surface radar measurements across blind spots.",
   },
   {
     id: "python_simulation",
-    label: "Python & Numerical Code",
-    summary: "Pure Python reference physics verified against Float64 browser workers.",
-    startCta: "Open Lab 1 & Sandbox",
+    label: "Computational Physics",
+    summary: "Symplectic integration, multi-body sensitivity, and numerical stability.",
+    startCta: "Enter Unit 1 Interactive Simulator",
     detail:
-      "Every browser simulation mirrors a typed Python baseline tested with pytest parity fixtures, variational state-transition matrices, and unit-checked physics helpers.",
+      "Inspect how time integration, initial conditions, and nonlinear dynamics behave when conservation laws hold and when approximations break.",
   },
 ];
 
-const CURRICULUM_ITEMS = [
+interface CurriculumUnit {
+  readonly part: string;
+  readonly unit: string;
+  readonly title: string;
+  readonly status: "live" | "preview" | "planned";
+  readonly statusLabel: string;
+  readonly question: string;
+  readonly to: "/labs/orbital-mechanics" | "/sandbox" | null;
+}
+
+const CURRICULUM_UNITS: readonly CurriculumUnit[] = [
   {
-    lab: "Lab 1",
-    title: "Orbital Mechanics and Kalman Estimation",
-    status: "live" as const,
+    part: "Part 1 Classical Mechanics & Orbits",
+    unit: "Unit 1",
+    title: "Motion, Gravity & Orbits",
+    status: "live",
     statusLabel: "Live now",
-    disciplines: "Physics, Space, Scientific ML, Python",
-    description:
-      "Hohmann transfers, Tsiolkovsky propellant budgets, and Joseph-form Extended Kalman Filtering on rotating-Earth radar measurements.",
-    to: "/labs/orbital-mechanics" as const,
+    question:
+      "Newton's cannonball, gravity funnels, Kepler's ellipses, Earth-Mars Hohmann transfers, and Tsiolkovsky propellant cost.",
+    to: "/labs/orbital-mechanics",
   },
   {
-    lab: "Lab 2",
-    title: "Exoplanet Atmospheres (JWST Spectroscopy)",
-    status: "planned" as const,
+    part: "Part 1 Classical Mechanics & Orbits",
+    unit: "Unit 2",
+    title: "N-Body Chaos, Resonances & Lagrange Points",
+    status: "planned",
     statusLabel: "Planned",
-    disciplines: "Radiative Transfer, Data Science, Python",
-    description:
-      "Forward transmission spectrum modeling against NASA MAST transit data with Bayesian posterior retrievals.",
+    question:
+      "Why three gravitating bodies resist closed formulas, symplectic integration, and orbital resonances.",
     to: null,
   },
   {
-    lab: "Labs 3 to 8",
-    title: "Lunar Geology, Solar Storms, Attitude Control, Relativity",
-    status: "planned" as const,
+    part: "Part 1 Classical Mechanics & Orbits",
+    unit: "Unit 3",
+    title: "Rigid Body Attitude & Rotational Control",
+    status: "planned",
     statusLabel: "Planned",
-    disciplines: "Geophysics, Plasma Physics, Vision ML, ONNX",
-    description:
-      "Six upcoming interactive modules backed by NASA PDS, ESA PSA, JSOC, and GWOSC mission archives.",
+    question: "Quaternions vs gimbal lock, inertia tensors, and reaction-wheel pointing.",
     to: null,
   },
-] as const;
+  {
+    part: "Part 1 Classical Mechanics & Orbits",
+    unit: "Unit 4",
+    title: "Relativity & Extreme Gravity",
+    status: "planned",
+    statusLabel: "Planned",
+    question: "GPS clock corrections, orbital precession, lensing, and gravitational waveforms.",
+    to: null,
+  },
+  {
+    part: "Part 2 Estimation & Scientific ML",
+    unit: "Unit 5",
+    title: "State Estimation & Radar Tracking",
+    status: "preview",
+    statusLabel: "Preview in Sandbox",
+    question:
+      "Recovering orbital velocity from noisy polar radar pings through rotating-Earth horizon blackouts.",
+    to: "/sandbox",
+  },
+  {
+    part: "Part 2 Estimation & Scientific ML",
+    unit: "Unit 6",
+    title: "Physics-Informed Neural Networks",
+    status: "planned",
+    statusLabel: "Planned",
+    question: "Embedding differential equations and invariants directly into neural training.",
+    to: null,
+  },
+  {
+    part: "Part 2 Estimation & Scientific ML",
+    unit: "Unit 7",
+    title: "Surrogate Modeling & Differentiable Physics",
+    status: "planned",
+    statusLabel: "Planned",
+    question: "Fast forward surrogates audited strictly against conservation laws.",
+    to: null,
+  },
+  {
+    part: "Part 3 Light, Spectra & Imaging",
+    unit: "Unit 8",
+    title: "Optics, Telescopes & Interferometry",
+    status: "planned",
+    statusLabel: "Planned",
+    question: "Diffraction limits and Fourier aperture synthesis across telescope baselines.",
+    to: null,
+  },
+  {
+    part: "Part 3 Light, Spectra & Imaging",
+    unit: "Unit 9",
+    title: "Spectroscopy & Atmospheric Retrieval",
+    status: "planned",
+    statusLabel: "Planned",
+    question: "Reading exoplanet atmospheric composition from transmission absorption spectra.",
+    to: null,
+  },
+  {
+    part: "Part 4 Planetary Science & Exploration",
+    unit: "Unit 10",
+    title: "Planetary Surfaces & Crater Morphometry",
+    status: "planned",
+    statusLabel: "Planned",
+    question: "Surface slope hazards, crater size-frequency dating, and safe landing ellipses.",
+    to: null,
+  },
+  {
+    part: "Part 4 Planetary Science & Exploration",
+    unit: "Unit 11",
+    title: "Orbital Determination & Simulation Inference",
+    status: "planned",
+    statusLabel: "Planned",
+    question:
+      "Inferring physical parameters when forward physics simulations replace closed likelihoods.",
+    to: null,
+  },
+  {
+    part: "Part 4 Planetary Science & Exploration",
+    unit: "Unit 12",
+    title: "Autonomous Mission Planning & Navigation",
+    status: "planned",
+    statusLabel: "Planned",
+    question:
+      "Terrain-relative optical navigation and fault-tolerant onboard trajectory selection.",
+    to: null,
+  },
+];
 
 export function isValidEntryLens(val: string | undefined): val is EntryLens {
   return (
@@ -105,24 +191,20 @@ export function isValidEntryLens(val: string | undefined): val is EntryLens {
 function ObservatoryEntrance() {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitsStageController | null>(null);
-  const transferStatesRef = useRef<Float64Array | null>(null);
-  const radiiRef = useRef<{ r1Km: number; r2Km: number }>({
-    r1Km: EARTH.semiMajorAxisKm ?? 149597870.7,
-    r2Km: MARS.semiMajorAxisKm ?? 227939200.0,
-  });
-  const isDarkRef = useRef(true);
-
+  const heroTrajectoryRef = useRef<Float64Array | null>(null);
   const titleId = useId();
-  const { isDark, toggleTheme } = useLabTheme();
-  const [lens, setLens] = useState<EntryLens>("space");
-  const [webGpuReady, setWebGpuReady] = useState<"loading" | "ready" | "fallback">("loading");
 
+  const { isDark, toggleTheme } = useLabTheme();
+  const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
 
+  const [lens, setLens] = useState<EntryLens>("space");
+  const [stageReady, setStageReady] = useState<"loading" | "ready" | "fallback">("loading");
+
   useEffect(() => {
-    void progressStore.load().then((snap) => {
-      const savedLens = snap.preferences["activeLens"];
-      if (isValidEntryLens(savedLens)) setLens(savedLens);
+    void progressStore.load().then((data) => {
+      const saved = data.preferences.activeLens;
+      if (isValidEntryLens(saved)) setLens(saved);
     });
   }, []);
 
@@ -131,18 +213,8 @@ function ObservatoryEntrance() {
     const host = stageHostRef.current;
     if (!host) return;
 
-    const r1Km = EARTH.semiMajorAxisKm ?? 149597870.7;
-    const r2Km = MARS.semiMajorAxisKm ?? 227939200.0;
-    radiiRef.current = { r1Km, r2Km };
-    const transfer = hohmannTransfer(r1Km, r2Km, SUN.muKm3S2);
-    const aTrans = 0.5 * (r1Km + r2Km);
-    const vPeri = visVivaSpeed(r1Km, aTrans, SUN.muKm3S2);
-    transferStatesRef.current = propagateVerletPacked(
-      { xKm: r1Km, yKm: 0, vxKmS: 0, vyKmS: vPeri },
-      SUN.muKm3S2,
-      transfer.transferTimeS / 160,
-      160,
-    );
+    const traj = simulateLaunchTrajectory(520, 7.62, 260);
+    heroTrajectoryRef.current = traj.states;
 
     void import("../graphics/OrbitsStageController")
       .then(({ OrbitsStageController }) => OrbitsStageController.mount(host))
@@ -151,21 +223,23 @@ function ObservatoryEntrance() {
           ctrl.dispose();
           return;
         }
-        ctrl.setCameraPreset({ azimuth: 0.72, polar: 1.06, radius: 4.15, panOffset: -0.45 });
+        ctrl.setCameraPreset({ azimuth: 0.58, polar: 1.08, radius: 3.15, panOffset: -0.45 });
         ctrl.updateScene({
-          mission: "hohmann",
+          mission: "cannonball",
           isDark: isDarkRef.current,
-          showGravityWell: true,
-          r1Km,
-          r2Km,
-          transferStates: transferStatesRef.current ?? undefined,
+          showGravityWell: false,
+          r1Km: EARTH.radiusKm,
+          r2Km: EARTH.radiusKm,
+          cannonballStates: traj.states,
+          cannonballOutcome: traj.outcome,
+          cannonballSpeedKmS: 7.62,
           showHudLabels: false,
         });
         controllerRef.current = ctrl;
-        setWebGpuReady("ready");
+        setStageReady("ready");
       })
       .catch(() => {
-        if (active) setWebGpuReady("fallback");
+        if (active) setStageReady("fallback");
       });
 
     return () => {
@@ -177,18 +251,20 @@ function ObservatoryEntrance() {
 
   useEffect(() => {
     const ctrl = controllerRef.current;
-    const transferStates = transferStatesRef.current;
-    if (!ctrl || !transferStates || webGpuReady !== "ready") return;
+    const trajStates = heroTrajectoryRef.current;
+    if (!ctrl || !trajStates || stageReady !== "ready") return;
     ctrl.updateScene({
-      mission: "hohmann",
+      mission: "cannonball",
       isDark,
-      showGravityWell: true,
-      r1Km: radiiRef.current.r1Km,
-      r2Km: radiiRef.current.r2Km,
-      transferStates,
+      showGravityWell: false,
+      r1Km: EARTH.radiusKm,
+      r2Km: EARTH.radiusKm,
+      cannonballStates: trajStates,
+      cannonballOutcome: "orbit",
+      cannonballSpeedKmS: 7.62,
       showHudLabels: false,
     });
-  }, [isDark, webGpuReady]);
+  }, [isDark, stageReady]);
 
   const selectTrack = (next: EntryLens) => {
     setLens(next);
@@ -201,9 +277,9 @@ function ObservatoryEntrance() {
     <div className="lab-shell">
       <div className="stage-backdrop" aria-labelledby={titleId}>
         <div ref={stageHostRef} className="stage-canvas-host" />
-        {webGpuReady !== "ready" ? (
+        {stageReady !== "ready" ? (
           <div className="stage-fallback">
-            {webGpuReady === "loading" ? "Initializing Three.js WebGPU observatory..." : ""}
+            {stageReady === "loading" ? "Loading 3D observatory..." : ""}
           </div>
         ) : null}
       </div>
@@ -214,15 +290,16 @@ function ObservatoryEntrance() {
         <div className="entrance-container">
           <div className="entrance-copy">
             <span className="eyebrow-note">
-              Interactive learning studio for Space, Physics, Scientific ML, and Python
+              Interactive curriculum for Physics, Space Science &amp; Scientific AI
             </span>
             <h1 id={titleId} className="monumental-h1">
-              Orbital mechanics and estimation, tested on real mission numbers
+              Learn physics, space systems, and scientific AI from first principles
             </h1>
             <p className="lead-copy">
-              Principia Observatory teaches classical physics, spaceflight engineering, and state
-              estimation without passive video lectures. Pick the angle that matches what you want
-              to learn, test a numerical prediction first, and manipulate the live physics in 3D.
+              Principia Observatory replaces passive lectures with hands-on experiments grounded in
+              NASA/JPL planetary constants. Pick the lens that fits your curiosity, commit a
+              prediction before seeing the solution, and steer live trajectories over Earth and
+              Mars.
             </p>
 
             <div className="track-grid" role="group" aria-label="Choose your learning track">
@@ -247,83 +324,72 @@ function ObservatoryEntrance() {
                   {activeTrack.startCta}
                 </Link>
                 <Link to="/sandbox" className="ghost-cta">
-                  Open interactive Sandbox
+                  Open Radar &amp; Transfer Sandbox
                 </Link>
               </div>
             </div>
           </div>
 
-          <section className="guide-panel" aria-label="How each module works">
+          <section className="guide-panel" aria-label="How each unit works">
             <h2 className="section-heading">How learning works here</h2>
             <div className="flow-strip">
               <div className="flow-step">
                 <span className="flow-num">Step 1</span>
                 <span className="track-name">Predict before seeing</span>
                 <span className="track-desc">
-                  Commit your own delta-v or travel-time estimate before the solver reveals NASA/JPL
-                  values.
+                  Lock in your orbital speed or transfer fuel estimate before the physics reveals
+                  what actually happens.
                 </span>
               </div>
               <div className="flow-step">
                 <span className="flow-num">Step 2</span>
-                <span className="track-name">Toggle depth when ready</span>
+                <span className="track-name">Adjust explanation depth</span>
                 <span className="track-desc">
-                  Switch between Plain English intuition and full Engineer state vectors and
-                  Jacobians at any beat.
+                  Move seamlessly between Plain English intuition and full Engineer math whenever
+                  you want the equations.
                 </span>
               </div>
               <div className="flow-step">
                 <span className="flow-num">Step 3</span>
-                <span className="track-name">Break assumptions deliberately</span>
+                <span className="track-name">Push physical assumptions</span>
                 <span className="track-desc">
-                  Sabotage Kalman noise models and watch Normalized Estimation Error Squared diverge
-                  from 4.0 in real time.
+                  Cross critical thresholds from suborbital impact to escape velocity, or test noisy
+                  radar blind spots in Sandbox.
                 </span>
               </div>
             </div>
           </section>
 
-          <section className="guide-panel" aria-label="Curriculum and sibling labs">
-            <h2 className="section-heading">Curriculum and companion lab</h2>
+          <section className="guide-panel" aria-label="12-Unit Curriculum Roadmap">
+            <h2 className="section-heading">Complete 12-Unit Curriculum</h2>
+            <p className="track-desc" style={{ marginBottom: "12px" }}>
+              Jump straight into Unit 1 to build rock-solid intuition on gravity and orbits, preview
+              Unit 5 radar tracking in Sandbox, or inspect the full roadmap across planetary science
+              and scientific machine learning.
+            </p>
             <div className="curriculum-grid">
-              {CURRICULUM_ITEMS.map((item) => (
-                <article key={item.lab} className="curriculum-card">
-                  <span className="curriculum-badge" data-status={item.status}>
-                    {item.lab} | {item.statusLabel}
+              {CURRICULUM_UNITS.map((item) => (
+                <article key={item.unit} className="curriculum-card">
+                  <span
+                    className="curriculum-badge"
+                    data-status={
+                      item.status === "live" || item.status === "preview" ? "live" : "planned"
+                    }
+                  >
+                    {item.unit} | {item.statusLabel}
                   </span>
+                  <span className="eyebrow-note">{item.part}</span>
                   <span className="track-name">{item.title}</span>
-                  <span className="track-desc">{item.description}</span>
-                  <span className="eyebrow-note">{item.disciplines}</span>
+                  <span className="track-desc">{item.question}</span>
                   {item.to ? (
                     <div className="cta-row">
                       <Link to={item.to} className="ghost-cta">
-                        Enter {item.lab}
+                        {item.status === "live" ? `Open ${item.unit}` : "Preview in Sandbox"}
                       </Link>
                     </div>
                   ) : null}
                 </article>
               ))}
-              <article className="curriculum-card">
-                <span className="curriculum-badge" data-status="live">
-                  Sibling repo | Live
-                </span>
-                <span className="track-name">Apex Wall (F1 Strategy Lab)</span>
-                <span className="track-desc">
-                  Applies the same Kalman and causal evaluation methods to Data Science, Machine
-                  Learning, F1 race strategy, and Databricks MLOps promotion gates.
-                </span>
-                <span className="eyebrow-note">Data Science, ML, Rust/WASM, MLOps</span>
-                <div className="cta-row">
-                  <a
-                    href="https://github.com/mattpjohnston/f1-strategy-lab"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="ghost-cta"
-                  >
-                    View f1-strategy-lab repo
-                  </a>
-                </div>
-              </article>
             </div>
           </section>
         </div>

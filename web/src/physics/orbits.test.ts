@@ -20,6 +20,7 @@ import {
   propagateVerletPacked,
   runEkfFromObservations,
   runOrbitEkfPacked,
+  simulateLaunchTrajectory,
   solveKeplerEquation,
   specificAngularMomentum,
   specificOrbitalEnergy,
@@ -300,5 +301,21 @@ describe("Lab 1 Orbital Physics & EKF (Python Parity)", () => {
     });
     expect(nominal.meanNees).toBeLessThan(8.0);
     expect(sabotaged.meanNees).toBeGreaterThan(10.0);
+  });
+
+  it("classifies Newton's cannonball trajectories into suborbital, orbit, and escape regimes", () => {
+    const suborbital = simulateLaunchTrajectory(220, 4.0);
+    expect(suborbital.outcome).toBe("suborbital");
+    expect(suborbital.specificEnergyKm2S2).toBeLessThan(0);
+
+    const orbit = simulateLaunchTrajectory(220, 7.77);
+    expect(orbit.outcome).toBe("orbit");
+    expect(orbit.eccentricity).toBeLessThan(0.05);
+    expect(orbit.periapsisAltKm).toBeGreaterThan(150);
+
+    const escape = simulateLaunchTrajectory(220, 11.2);
+    expect(escape.outcome).toBe("escape");
+    expect(escape.eccentricity).toBeGreaterThanOrEqual(1.0);
+    expect(escape.specificEnergyKm2S2).toBeGreaterThanOrEqual(0);
   });
 });

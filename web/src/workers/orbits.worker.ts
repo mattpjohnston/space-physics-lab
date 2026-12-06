@@ -7,9 +7,11 @@ import {
   propellantMassFraction,
   propagateVerletPacked,
   runOrbitEkfPacked,
+  simulateLaunchTrajectory,
   visVivaSpeed,
   type EkfPackedResult,
   type HohmannTransfer,
+  type LaunchTrajectoryResult,
 } from "../physics/orbits";
 
 export type OrbitWorkerRequest =
@@ -19,6 +21,13 @@ export type OrbitWorkerRequest =
       readonly r1Km: number;
       readonly r2Km: number;
       readonly ispS: number;
+      readonly steps: number;
+    }
+  | {
+      readonly kind: "cannonball";
+      readonly requestId: number;
+      readonly altitudeKm: number;
+      readonly launchSpeedKmS: number;
       readonly steps: number;
     }
   | {
@@ -41,6 +50,12 @@ export interface HohmannWorkerPayload {
   readonly marsPeriodDays: number;
 }
 
+export interface CannonballWorkerPayload {
+  readonly kind: "cannonball";
+  readonly requestId: number;
+  readonly trajectory: LaunchTrajectoryResult;
+}
+
 export interface EkfWorkerPayload {
   readonly kind: "ekf";
   readonly requestId: number;
@@ -49,6 +64,7 @@ export interface EkfWorkerPayload {
 
 export type OrbitWorkerResponse =
   | HohmannWorkerPayload
+  | CannonballWorkerPayload
   | EkfWorkerPayload
   | {
       readonly kind: "error";
@@ -87,6 +103,17 @@ self.onmessage = (event: MessageEvent<OrbitWorkerRequest>) => {
         marsPeriodDays,
       };
       self.postMessage(msg, [transferStates.buffer]);
+      return;
+    }
+
+    if (req.kind === "cannonball") {
+      const trajectory = simulateLaunchTrajectory(req.altitudeKm, req.launchSpeedKmS, req.steps);
+      const msg: CannonballWorkerPayload = {
+        kind: "cannonball",
+        requestId: req.requestId,
+        trajectory,
+      };
+      self.postMessage(msg, [trajectory.states.buffer]);
       return;
     }
 

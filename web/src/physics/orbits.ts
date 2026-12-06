@@ -1049,3 +1049,89 @@ export function runOrbitEkfPacked(params: {
     truthStates,
   });
 }
+
+export interface LaunchTrajectoryResult {
+  readonly states: Float64Array<ArrayBuffer>;
+  readonly outcome: "suborbital" | "orbit" | "escape";
+  readonly eccentricity: number;
+  readonly specificEnergyKm2S2: number;
+  readonly circularSpeedKmS: number;
+  readonly escapeSpeedKmS: number;
+  readonly apoapsisAltKm: number;
+  readonly periapsisAltKm: number;
+}
+
+export function simulateLaunchTrajectory(
+  altitudeKm: number,
+  launchSpeedKmS: number,
+  maxSteps = 260,
+): LaunchTrajectoryResult {
+  assertPositive(altitudeKm, "altitudeKm");
+  assertPositive(launchSpeedKmS, "launchSpeedKmS");
+
+  const r0 = EARTH.radiusKm + altitudeKm;
+  const mu = EARTH.muKm3S2;
+  const vCirc = Math.sqrt(mu / r0);
+  const vEsc = Math.SQRT2 * vCirc;
+  const eps = 0.5 * launchSpeedKmS * launchSpeedKmS - mu / r0;
+  const hSpec = r0 * launchSpeedKmS;
+  const ecc = Math.sqrt(Math.max(0.0, 1.0 + (2.0 * eps * hSpec * hSpec) / (mu * mu)));
+
+  const outcome: LaunchTrajectoryResult["outcome"] =
+    eps >= 0.0
+      ? "escape"
+      : (
+            r0 * launchSpeedKmS < vCirc * r0
+              ? r0 * (ecc >= 1.0 ? 1.0 : (1.0 - ecc) / (1.0 + ecc)) <= EARTH.radiusKm
+              : false
+          )
+        ? "suborbital"
+        : "orbit";
+
+  let apoAlt = Infinity;
+  let periAlt = Math.max(-EARTH.radiusKm, r0 - EARTH.radiusKm);
+  if (eps < 0) {
+    const aKm = -mu / (2.0 * eps);
+    const rp = aKm * (1.0 - ecc);
+    const ra = aKm * (1.0 + ecc);
+    periAlt = rp - EARTH.radiusKm;
+    apoAlt = ra - EARTH.radiusKm;
+  }
+
+  // Pick integration span covering 1 orbit (or 5500s on suborbital / escape arcs)
+  const periodS = eps < -1e-6 && ecc < 0.85 ? orbitalPeriod(-mu / (2.0 * eps), mu) : 5400.0;
+  const simSpanS = Math.min(28000.0, Math.max(2400.0, periodS));
+  const dtS = simSpanS / maxSteps;
+  const raw = propagateVerletPacked(
+    { xKm: r0, yKm: 0.0, vxKmS: 0.0, vyKmS: launchSpeedKmS },
+    mu,
+    dtS,
+    maxSteps,
+    4,
+  );
+
+  // Stop trajectory on Earth surface impact so suborbital probes visibly strike the ground
+  let validCount = maxSteps + 1;
+  let hitSurface = false;
+  for (let i = 1; i <= maxSteps; i++) {
+    const r = Math.hypot(raw[i * 4], raw[i * 4 + 1]);
+    if (r <= EARTH.radiusKm) {
+      validCount = i + 1;
+      hitSurface = true;
+      break;
+    }
+  }
+  const truncated = raw.slice(0, validCount * 4);
+  const resolvedOutcome: LaunchTrajectoryResult["outcome"] = hitSurface ? "suborbital" : outcome;
+
+  return {
+    states: truncated,
+    outcome: resolvedOutcome,
+    eccentricity: ecc,
+    specificEnergyKm2S2: eps,
+    circularSpeedKmS: vCirc,
+    escapeSpeedKmS: vEsc,
+    apoapsisAltKm: apoAlt,
+    periapsisAltKm: periAlt,
+  };
+}

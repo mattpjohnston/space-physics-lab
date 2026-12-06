@@ -1,8 +1,11 @@
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import * as TSL from "three/tsl";
 import {
   AdditiveBlending,
   AgXToneMapping,
   AmbientLight,
+  BackSide,
   BufferAttribute,
   BufferGeometry,
   CatmullRomCurve3,
@@ -19,14 +22,18 @@ import {
   MeshBasicMaterial,
   MeshBasicNodeMaterial,
   MeshStandardMaterial,
-  MeshStandardNodeMaterial,
+  PMREMGenerator,
   PerspectiveCamera,
   PlaneGeometry,
   Points,
   PointsMaterial,
+  RepeatWrapping,
   RingGeometry,
+  SRGBColorSpace,
   Scene,
   SphereGeometry,
+  Texture,
+  TextureLoader,
   TubeGeometry,
   Vector3,
   WebGPURenderer,
@@ -34,7 +41,7 @@ import {
 } from "three/webgpu";
 import { EARTH } from "../physics/orbits";
 
-export type StageMission = "hohmann" | "ekf";
+export type StageMission = "cannonball" | "hohmann" | "ekf";
 
 export interface StageCameraPreset {
   readonly azimuth?: number;
@@ -50,6 +57,9 @@ export interface StageSceneUpdate {
   readonly showGravityWell: boolean;
   readonly r1Km: number;
   readonly r2Km: number;
+  readonly cannonballStates?: Float64Array;
+  readonly cannonballOutcome?: "suborbital" | "orbit" | "escape";
+  readonly cannonballSpeedKmS?: number;
   readonly transferStates?: Float64Array;
   readonly truthStates?: Float64Array;
   readonly rawXY?: Float64Array;
@@ -67,6 +77,16 @@ interface StaticHudAnchor {
   readonly z: number;
   readonly text: string;
   readonly accent: "gold" | "cyan" | "vermilion" | "neutral";
+}
+
+interface LoadedSpaceAssets {
+  spacecraftTemplate: Group | null;
+  earthDayTex: Texture | null;
+  earthNightTex: Texture | null;
+  earthCloudsTex: Texture | null;
+  marsTex: Texture | null;
+  sunTex: Texture | null;
+  skyTex: Texture | null;
 }
 
 const AU_KM = EARTH.semiMajorAxisKm ?? 149597870.7;
@@ -103,27 +123,27 @@ function disposeGroupContents(group: Group): void {
 }
 
 function buildDeepSpaceStarfield(): Points {
-  const starCount = 3000;
+  const starCount = 2400;
   const positions = new Float32Array(starCount * 3);
   const colors = new Float32Array(starCount * 3);
   const palette = [
-    new Color(0x9ec0ff), // O/B blue-white
-    new Color(0xf4f7ff), // A crisp white
-    new Color(0xffe9c7), // G warm cream
-    new Color(0xffc996), // K amber giant
+    new Color(0x9ec0ff),
+    new Color(0xf4f7ff),
+    new Color(0xffe9c7),
+    new Color(0xffc996),
   ];
 
   for (let i = 0; i < starCount; i++) {
     const t = (i + 0.5) / starCount;
     const phi = Math.acos(1 - 2 * t);
     const theta = i * 2.399963229728653;
-    const radius = 22 + ((i * 41) % 100) * 0.24;
+    const radius = 24 + ((i * 41) % 100) * 0.22;
     positions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
     positions[i * 3 + 1] = radius * Math.cos(phi);
     positions[i * 3 + 2] = radius * Math.sin(phi) * Math.sin(theta);
 
     const c = palette[i % palette.length];
-    const brightness = 0.42 + (((i * 61) % 100) / 100) * 0.58;
+    const brightness = 0.45 + (((i * 61) % 100) / 100) * 0.55;
     colors[i * 3] = c.r * brightness;
     colors[i * 3 + 1] = c.g * brightness;
     colors[i * 3 + 2] = c.b * brightness;
@@ -133,13 +153,63 @@ function buildDeepSpaceStarfield(): Points {
   geo.setAttribute("position", new Float32BufferAttribute(positions, 3));
   geo.setAttribute("color", new Float32BufferAttribute(colors, 3));
   const mat = new PointsMaterial({
-    size: 0.085,
+    size: 0.065,
     vertexColors: true,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.85,
     sizeAttenuation: true,
   });
   return new Points(geo, mat);
+}
+
+async function loadSpaceAssets(): Promise<LoadedSpaceAssets> {
+  const texLoader = new TextureLoader();
+  const gltfLoader = new GLTFLoader();
+
+  const loadTex = (url: string, srgb = true): Promise<Texture | null> =>
+    new Promise((resolve) => {
+      texLoader.load(
+        url,
+        (tex) => {
+          if (srgb) tex.colorSpace = SRGBColorSpace;
+          tex.wrapS = RepeatWrapping;
+          resolve(tex);
+        },
+        undefined,
+        () => resolve(null),
+      );
+    });
+
+  const loadGlb = (url: string): Promise<Group | null> =>
+    new Promise((resolve) => {
+      gltfLoader.load(
+        url,
+        (gltf) => resolve(gltf.scene as unknown as Group),
+        undefined,
+        () => resolve(null),
+      );
+    });
+
+  const [spacecraftTemplate, earthDayTex, earthNightTex, earthCloudsTex, marsTex, sunTex, skyTex] =
+    await Promise.all([
+      loadGlb("/models/spacecraft.glb"),
+      loadTex("/textures/earth_day.jpg", true),
+      loadTex("/textures/earth_night.jpg", true),
+      loadTex("/textures/earth_clouds.jpg", false),
+      loadTex("/textures/mars_albedo.jpg", true),
+      loadTex("/textures/sun_photosphere.jpg", true),
+      loadTex("/textures/milky_way_sky.jpg", true),
+    ]);
+
+  return {
+    spacecraftTemplate,
+    earthDayTex,
+    earthNightTex,
+    earthCloudsTex,
+    marsTex,
+    sunTex,
+    skyTex,
+  };
 }
 
 export class OrbitsStageController {
@@ -153,8 +223,12 @@ export class OrbitsStageController {
   private readonly dynamicGroup: Group;
   private readonly craftGroup: Group;
   private readonly starPoints: Points;
+  private readonly skyDomeMesh: Mesh;
+  private readonly assets: LoadedSpaceAssets;
+  private envRenderTarget: { dispose?: () => void } | null = null;
 
   private craftMesh: Group | null = null;
+  private cloudShellMesh: Mesh | null = null;
   private truthDotMesh: Mesh | null = null;
   private stationDotMesh: Mesh | null = null;
   private covDiscGroup: Group | null = null;
@@ -170,6 +244,7 @@ export class OrbitsStageController {
   private animSpeedSpan = 1;
   private animCov: Float32Array | null = null;
   private currentMission: StageMission = "hohmann";
+  private currentCannonOutcome: "suborbital" | "orbit" | "escape" = "orbit";
   private currentIsDark = true;
   private currentMeanNees = 4.0;
   private currentHasMeasurement = true;
@@ -177,7 +252,7 @@ export class OrbitsStageController {
   private staticAnchors: StaticHudAnchor[] = [];
 
   private readonly scratchProj = new Vector3();
-
+  private readonly scratchLookAt = new Vector3();
   private readonly onSpeedSample?: (normSpeed: number) => void;
 
   private rafId = 0;
@@ -187,7 +262,6 @@ export class OrbitsStageController {
   private animProgress = 0;
   private lastTimestamp = 0;
 
-  // Smoothly damped spherical camera choreography
   private targetAzimuth = 0.68;
   private targetPolar = 1.04;
   private targetRadius = 4.45;
@@ -207,32 +281,52 @@ export class OrbitsStageController {
     host: HTMLElement,
     renderer: WebGPURenderer,
     hudCanvas: HTMLCanvasElement,
+    assets: LoadedSpaceAssets,
     onSpeedSample?: (normSpeed: number) => void,
   ) {
     this.host = host;
     this.renderer = renderer;
     this.hudCanvas = hudCanvas;
     this.hudCtx = hudCanvas.getContext("2d");
+    this.assets = assets;
     this.onSpeedSample = onSpeedSample;
 
     this.scene = new Scene();
-    this.camera = new PerspectiveCamera(40, 1, 0.05, 120);
+    this.camera = new PerspectiveCamera(40, 1, 0.05, 140);
     this.worldGroup = new Group();
     this.dynamicGroup = new Group();
     this.craftGroup = new Group();
     this.starPoints = buildDeepSpaceStarfield();
 
-    this.scene.add(this.worldGroup);
-    this.worldGroup.add(this.starPoints);
-    this.worldGroup.add(this.dynamicGroup);
-    this.worldGroup.add(this.craftGroup);
+    // Deep-space Milky Way photogrammetry skybox dome
+    const skyMat = new MeshBasicMaterial({
+      map: assets.skyTex ?? undefined,
+      color: assets.skyTex ? 0xdde7ff : 0x050812,
+      side: BackSide,
+      depthWrite: false,
+    });
+    this.skyDomeMesh = new Mesh(new SphereGeometry(54, 48, 32), skyMat);
 
-    const ambient = new AmbientLight(0xdbeafe, 0.52);
-    const keyLight = new DirectionalLight(0xfff1d6, 2.1);
-    keyLight.position.set(5, 8, 6);
-    const rimLight = new DirectionalLight(0x38e8d6, 0.95);
+    this.scene.add(this.worldGroup);
+    this.worldGroup.add(this.skyDomeMesh, this.starPoints, this.dynamicGroup, this.craftGroup);
+
+    const ambient = new AmbientLight(0xdbeafe, 0.62);
+    const keyLight = new DirectionalLight(0xfff4e0, 2.4);
+    keyLight.position.set(6, 5, 5);
+    const rimLight = new DirectionalLight(0x4dd8e6, 0.9);
     rimLight.position.set(-5, 3, -6);
     this.scene.add(ambient, keyLight, rimLight);
+
+    try {
+      const pmrem = new PMREMGenerator(renderer);
+      const env = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      this.scene.environment = env.texture;
+      this.scene.environmentIntensity = 0.72;
+      this.envRenderTarget = env;
+      pmrem.dispose();
+    } catch {
+      // Headless fallback without PMREM
+    }
 
     this.bindEvents();
     this.updateCameraTransform(1.0);
@@ -248,7 +342,7 @@ export class OrbitsStageController {
 
     const renderer = new WebGPURenderer({ antialias: true, alpha: true });
     renderer.toneMapping = AgXToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.08;
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
@@ -273,9 +367,9 @@ export class OrbitsStageController {
     hudCanvas.height = Math.round(height * dpr);
     overlayParent.appendChild(hudCanvas);
 
-    await renderer.init();
+    const [, assets] = await Promise.all([renderer.init(), loadSpaceAssets()]);
 
-    const controller = new OrbitsStageController(host, renderer, hudCanvas, onSpeedSample);
+    const controller = new OrbitsStageController(host, renderer, hudCanvas, assets, onSpeedSample);
     controller.camera.aspect = width / height;
     controller.camera.updateProjectionMatrix();
     controller.startLoop();
@@ -310,6 +404,7 @@ export class OrbitsStageController {
     };
 
     const onPointerUp = (ev: PointerEvent) => {
+      if (!this.isDragging) return;
       this.isDragging = false;
       if (dom.hasPointerCapture(ev.pointerId)) {
         dom.releasePointerCapture(ev.pointerId);
@@ -317,8 +412,13 @@ export class OrbitsStageController {
     };
 
     const onWheel = (ev: WheelEvent) => {
+      if (!ev.ctrlKey) return;
       ev.preventDefault();
-      this.targetRadius = Math.min(11.0, Math.max(1.8, this.targetRadius + ev.deltaY * 0.0025));
+      this.targetRadius = Math.min(8.5, Math.max(1.4, this.targetRadius + ev.deltaY * 0.005));
+    };
+
+    const onVisibilityChange = () => {
+      this.paused = document.hidden;
     };
 
     dom.addEventListener("pointerdown", onPointerDown);
@@ -326,30 +426,29 @@ export class OrbitsStageController {
     dom.addEventListener("pointerup", onPointerUp);
     dom.addEventListener("pointercancel", onPointerUp);
     dom.addEventListener("wheel", onWheel, { passive: false });
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     this.resizeObserver = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry || this.disposed) return;
-      const w = Math.max(entry.contentRect.width, 1);
-      const h = Math.max(entry.contentRect.height, 1);
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h, false);
-      this.hudCanvas.width = Math.round(w * dpr);
-      this.hudCanvas.height = Math.round(h * dpr);
+      for (const entry of entries) {
+        const w = Math.max(1, entry.contentRect.width);
+        const h = Math.max(1, entry.contentRect.height);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        this.renderer.setSize(w, h, false);
+        this.hudCanvas.width = Math.round(w * dpr);
+        this.hudCanvas.height = Math.round(h * dpr);
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+      }
     });
     this.resizeObserver.observe(this.host);
 
-    this.intersectionObserver = new IntersectionObserver((entries) => {
-      this.isVisible = entries[0]?.isIntersecting ?? true;
-    });
+    this.intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        this.isVisible = entries.some((e) => e.isIntersecting);
+      },
+      { threshold: 0.01 },
+    );
     this.intersectionObserver.observe(this.host);
-
-    const onVis = () => {
-      this.paused = document.hidden;
-    };
-    document.addEventListener("visibilitychange", onVis);
 
     this.cleanupListeners = () => {
       dom.removeEventListener("pointerdown", onPointerDown);
@@ -357,7 +456,7 @@ export class OrbitsStageController {
       dom.removeEventListener("pointerup", onPointerUp);
       dom.removeEventListener("pointercancel", onPointerUp);
       dom.removeEventListener("wheel", onWheel);
-      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }
 
@@ -369,25 +468,93 @@ export class OrbitsStageController {
     this.currentRadius += (this.targetRadius - this.currentRadius) * alpha;
     this.currentPan += (this.targetPan - this.currentPan) * alpha;
 
-    const cssW = this.hudCanvas.clientWidth || this.host.clientWidth;
-    const shift = cssW > 860 ? this.currentPan : 0;
-    const rx = Math.sin(this.currentAzimuth) * shift;
-    const rz = -Math.cos(this.currentAzimuth) * shift;
-
     const sinP = Math.sin(this.currentPolar);
-    this.camera.position.set(
-      rx + this.currentRadius * sinP * Math.cos(this.currentAzimuth),
-      this.currentRadius * Math.cos(this.currentPolar),
-      rz + this.currentRadius * sinP * Math.sin(this.currentAzimuth),
-    );
-    this.camera.lookAt(rx, 0, rz);
+    const cosP = Math.cos(this.currentPolar);
+    const sinA = Math.sin(this.currentAzimuth);
+    const cosA = Math.cos(this.currentAzimuth);
+
+    const cx = this.currentRadius * sinP * Math.cos(this.currentAzimuth) + this.currentPan * -sinA;
+    const cy = this.currentRadius * cosP;
+    const cz = this.currentRadius * sinP * Math.sin(this.currentAzimuth) + this.currentPan * cosA;
+
+    this.camera.position.set(cx, cy, cz);
+    this.camera.lookAt(this.currentPan * -sinA, 0, this.currentPan * cosA);
+  }
+
+  private addPhotorealisticEarth(
+    earthRadiusUnit: number,
+    isDark: boolean,
+    withGraticule: boolean,
+  ): void {
+    const earthMat = new MeshBasicNodeMaterial();
+    const sunDir = TSL.vec3(0.75, 0.34, 0.56).normalize();
+    const nDotL = TSL.dot(TSL.normalWorld, sunDir);
+    const dayFactor = TSL.smoothstep(-0.14, 0.25, nDotL);
+    const nightFactor = TSL.smoothstep(0.1, -0.25, nDotL);
+
+    if (this.assets.earthDayTex) {
+      const daySample = TSL.texture(this.assets.earthDayTex, TSL.uv());
+      const nightSample = this.assets.earthNightTex
+        ? TSL.texture(this.assets.earthNightTex, TSL.uv()).mul(isDark ? 1.85 : 0.45)
+        : TSL.color(0x091322);
+      const shadedDay = daySample.mul(dayFactor.mul(0.95).add(isDark ? 0.14 : 0.36));
+      earthMat.colorNode = shadedDay.add(nightSample.mul(nightFactor));
+    } else {
+      const pLoc = TSL.positionLocal;
+      const continentNoise = TSL.sin(pLoc.x.mul(7.2))
+        .mul(TSL.cos(pLoc.z.mul(6.4)))
+        .add(TSL.sin(pLoc.y.mul(8.6).add(pLoc.z.mul(4.5))).mul(0.55));
+      const isLand = TSL.smoothstep(0.12, 0.38, continentNoise);
+      const surfaceCol = TSL.mix(TSL.color(0x061b34), TSL.color(0x1f5c3e), isLand);
+      earthMat.colorNode = surfaceCol.mul(dayFactor.mul(0.92).add(0.24));
+    }
+    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit, 64, 48), earthMat));
+
+    if (this.assets.earthCloudsTex) {
+      const cloudsMat = new MeshBasicMaterial({
+        map: this.assets.earthCloudsTex,
+        transparent: true,
+        opacity: isDark ? 0.48 : 0.32,
+        blending: AdditiveBlending,
+        depthWrite: false,
+      });
+      const clouds = new Mesh(new SphereGeometry(earthRadiusUnit * 1.015, 56, 36), cloudsMat);
+      this.cloudShellMesh = clouds;
+      this.dynamicGroup.add(clouds);
+    }
+
+    if (withGraticule) {
+      const graticuleGeo = new WireframeGeometry(
+        new SphereGeometry(earthRadiusUnit * 1.008, 18, 12),
+      );
+      this.dynamicGroup.add(
+        new LineSegments(
+          graticuleGeo,
+          new LineBasicMaterial({
+            color: isDark ? 0x5ef2e6 : 0x0b7b72,
+            transparent: true,
+            opacity: 0.1,
+          }),
+        ),
+      );
+    }
+
+    // Rayleigh atmospheric blue limb halo
+    const atmoMat = new MeshBasicNodeMaterial();
+    const atmoFresnel = TSL.float(1.0).sub(TSL.abs(TSL.normalView.dot(TSL.positionViewDirection)));
+    atmoMat.colorNode = TSL.color(0x4cc2ff);
+    atmoMat.opacityNode = TSL.pow(atmoFresnel, 2.7).mul(isDark ? 0.92 : 0.45);
+    atmoMat.transparent = true;
+    atmoMat.depthWrite = false;
+    atmoMat.blending = AdditiveBlending;
+    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit * 1.062, 48, 32), atmoMat));
   }
 
   updateScene(data: StageSceneUpdate): void {
-    if (this.disposed) return;
     disposeGroupContents(this.dynamicGroup);
     disposeGroupContents(this.craftGroup);
     this.craftMesh = null;
+    this.cloudShellMesh = null;
     this.truthDotMesh = null;
     this.stationDotMesh = null;
     this.covDiscGroup = null;
@@ -404,33 +571,41 @@ export class OrbitsStageController {
     this.animSpeedSpan = 1;
     this.staticAnchors = [];
     this.currentMission = data.mission;
+    this.currentCannonOutcome = data.cannonballOutcome ?? "orbit";
     this.currentIsDark = data.isDark;
     this.currentMeanNees = data.meanNees ?? 4.0;
     this.currentHasMeasurement = true;
     this.showHudLabels = data.showHudLabels ?? true;
+
     this.starPoints.visible = data.isDark;
+    this.skyDomeMesh.visible = data.isDark;
+    this.scene.background = data.isDark ? null : new Color(0xf5f2eb);
 
     const gridColor = data.isDark ? 0x20314d : 0xbcc6d4;
     const goldColor = data.isDark ? 0xffb84d : 0xb56d0b;
     const cyanColor = data.isDark ? 0x5ef2e6 : 0x0b7b72;
     const vermilionColor = data.isDark ? 0xff4d5a : 0xc92b1d;
 
-    this.scene.background = null;
-
-    for (const r of [0.8, 1.5, 2.2, 3.0]) {
+    for (const r of [0.85, 1.55, 2.25, 3.0]) {
       const ringGeo = new RingGeometry(r - 0.002, r + 0.002, 128);
       ringGeo.rotateX(-Math.PI / 2);
-      const ringMat = new MeshBasicMaterial({
-        color: gridColor,
-        side: DoubleSide,
-        transparent: true,
-        opacity: data.isDark ? 0.25 : 0.35,
-      });
-      this.dynamicGroup.add(new Mesh(ringGeo, ringMat));
+      this.dynamicGroup.add(
+        new Mesh(
+          ringGeo,
+          new MeshBasicMaterial({
+            color: gridColor,
+            side: DoubleSide,
+            transparent: true,
+            opacity: data.isDark ? 0.22 : 0.34,
+          }),
+        ),
+      );
     }
 
-    if (data.mission === "hohmann") {
-      this.buildHohmannScene(data, { goldColor, cyanColor, vermilionColor, gridColor });
+    if (data.mission === "cannonball") {
+      this.buildCannonballScene(data, { goldColor, cyanColor, vermilionColor });
+    } else if (data.mission === "hohmann") {
+      this.buildHohmannScene(data, { goldColor, cyanColor, vermilionColor });
     } else {
       this.buildEkfScene(data, { goldColor, cyanColor, vermilionColor });
     }
@@ -438,33 +613,109 @@ export class OrbitsStageController {
     this.animProgress = 0;
   }
 
+  private buildCannonballScene(
+    data: StageSceneUpdate,
+    colors: { goldColor: number; cyanColor: number; vermilionColor: number },
+  ): void {
+    const scale = 1.0 / EKF_UNIT_KM;
+    const earthRadiusUnit = EARTH.radiusKm * scale;
+    this.addPhotorealisticEarth(earthRadiusUnit, data.isDark, false);
+
+    const states = data.cannonballStates;
+    if (!states || states.length < 8) return;
+
+    const count = states.length / 4;
+    const curvePts: Vector3[] = [];
+    const tickPositions: number[] = [];
+    const pathArr = new Float32Array(count * 3);
+    const speeds = new Float32Array(count);
+    let minS = Infinity;
+    let maxS = 0;
+
+    for (let i = 0; i < count; i++) {
+      const b = i * 4;
+      const x = states[b] * scale;
+      const z = -states[b + 1] * scale;
+      const y = 0.01;
+      const spd = Math.hypot(states[b + 2], states[b + 3]);
+      speeds[i] = spd;
+      if (spd < minS) minS = spd;
+      if (spd > maxS) maxS = spd;
+
+      pathArr[i * 3] = x;
+      pathArr[i * 3 + 1] = y;
+      pathArr[i * 3 + 2] = z;
+
+      if (i % 3 === 0 || i === count - 1) curvePts.push(new Vector3(x, y, z));
+      if (i % Math.max(1, Math.floor(count / 14)) === 0) tickPositions.push(x, y, z);
+    }
+
+    const lineCol =
+      data.cannonballOutcome === "suborbital"
+        ? colors.vermilionColor
+        : data.cannonballOutcome === "escape"
+          ? colors.goldColor
+          : colors.cyanColor;
+
+    if (curvePts.length >= 2) {
+      this.dynamicGroup.add(
+        new Mesh(
+          new TubeGeometry(new CatmullRomCurve3(curvePts, false), 140, 0.011, 6, false),
+          new MeshBasicMaterial({ color: lineCol, transparent: true, opacity: 0.92 }),
+        ),
+      );
+    }
+    if (tickPositions.length > 0) {
+      const tGeo = new BufferGeometry();
+      tGeo.setAttribute("position", new BufferAttribute(new Float32Array(tickPositions), 3));
+      this.dynamicGroup.add(
+        new Points(tGeo, new PointsMaterial({ color: colors.goldColor, size: 0.048 })),
+      );
+    }
+
+    this.animPath = pathArr;
+    this.animSpeeds = speeds;
+    this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
+    this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
+    this.spawnSpacecraft(lineCol, 0.095);
+
+    this.staticAnchors = [
+      {
+        x: pathArr[0],
+        y: 0.14,
+        z: pathArr[2],
+        text: `Launch ${(data.cannonballSpeedKmS ?? 7.7).toFixed(2)} km/s`,
+        accent: "gold",
+      },
+    ];
+  }
+
   private buildHohmannScene(
     data: StageSceneUpdate,
-    colors: {
-      goldColor: number;
-      cyanColor: number;
-      vermilionColor: number;
-      gridColor: number;
-    },
+    colors: { goldColor: number; cyanColor: number; vermilionColor: number },
   ): void {
     const scale = 1.0 / AU_KM;
     const r1Unit = data.r1Km * scale;
     const r2Unit = data.r2Km * scale;
 
-    // 1. Multi-frequency TSL solar plasma surface + dual volumetric Fresnel corona shells
-    const sunMat = new MeshStandardNodeMaterial();
-    const plasmaWave = TSL.sin(TSL.positionLocal.x.mul(24.0).add(TSL.time.mul(2.1)))
-      .mul(TSL.cos(TSL.positionLocal.y.mul(19.0).sub(TSL.time.mul(1.7))))
-      .mul(0.28)
-      .add(1.42);
-    sunMat.colorNode = TSL.color(colors.goldColor);
-    sunMat.emissiveNode = TSL.color(colors.goldColor).mul(plasmaWave);
-    sunMat.roughnessNode = TSL.float(0.28);
-    this.dynamicGroup.add(new Mesh(new SphereGeometry(0.115, 36, 28), sunMat));
+    // 1. Photorealistic Solar Photosphere + Fresnel corona
+    const sunMat = new MeshBasicNodeMaterial();
+    if (this.assets.sunTex) {
+      const scrollUv = TSL.uv().add(TSL.vec2(TSL.time.mul(0.015), 0.0));
+      const photosphere = TSL.texture(this.assets.sunTex, scrollUv);
+      const limb = TSL.clamp(TSL.normalView.dot(TSL.positionViewDirection), 0.2, 1.0);
+      sunMat.colorNode = photosphere.mul(limb.pow(0.45).mul(1.8));
+    } else {
+      const plasmaWave = TSL.sin(TSL.positionLocal.x.mul(24.0).add(TSL.time.mul(2.1)))
+        .mul(0.28)
+        .add(1.35);
+      sunMat.colorNode = TSL.color(colors.goldColor).mul(plasmaWave);
+    }
+    this.dynamicGroup.add(new Mesh(new SphereGeometry(0.125, 42, 32), sunMat));
 
     for (const [coronaRadius, power, alpha] of [
-      [0.185, 2.1, data.isDark ? 0.85 : 0.45],
-      [0.295, 3.2, data.isDark ? 0.48 : 0.2],
+      [0.19, 2.2, data.isDark ? 0.85 : 0.42],
+      [0.31, 3.3, data.isDark ? 0.46 : 0.18],
     ] as const) {
       const coronaMat = new MeshBasicNodeMaterial();
       const fresnel = TSL.float(1.0).sub(TSL.abs(TSL.normalView.dot(TSL.positionViewDirection)));
@@ -477,7 +728,7 @@ export class OrbitsStageController {
       this.dynamicGroup.add(new Mesh(new SphereGeometry(coronaRadius, 32, 24), coronaMat));
     }
 
-    // 2. Luminous TubeGeometry orbital ribbons matched to equipotential depth
+    // 2. Orbital rings seated on the -GM/r well
     for (const [radius, col] of [
       [r1Unit, colors.cyanColor],
       [r2Unit, colors.vermilionColor],
@@ -488,15 +739,14 @@ export class OrbitsStageController {
         const th = (i / 64) * Math.PI * 2;
         pts.push(new Vector3(radius * Math.cos(th), yLevel, -radius * Math.sin(th)));
       }
-      const curve = new CatmullRomCurve3(pts, true);
       const orbitTube = new Mesh(
-        new TubeGeometry(curve, 128, 0.0085, 6, true),
-        new MeshBasicMaterial({ color: col, transparent: true, opacity: 0.86 }),
+        new TubeGeometry(new CatmullRomCurve3(pts, true), 128, 0.0085, 6, true),
+        new MeshBasicMaterial({ color: col, transparent: true, opacity: 0.84 }),
       );
       this.dynamicGroup.add(orbitTube);
     }
 
-    // 3. Translucent sculpted -GM/r equipotential contour isoline funnel (TSL shader)
+    // 3. Sculpted -GM/r equipotential isoline gravity funnel
     if (data.showGravityWell) {
       const planeGeo = new PlaneGeometry(6.4, 6.4, 80, 80);
       planeGeo.rotateX(-Math.PI / 2);
@@ -533,7 +783,7 @@ export class OrbitsStageController {
       this.dynamicGroup.add(new Mesh(planeGeo, funnelMat));
     }
 
-    // 4. Hohmann transfer tube + equal-time Kepler ticks (North-up Z = -y)
+    // 4. Hohmann transfer curve + Blender spacecraft
     if (data.transferStates && data.transferStates.length >= 8) {
       const count = data.transferStates.length / 4;
       const curvePts: Vector3[] = [];
@@ -548,9 +798,7 @@ export class OrbitsStageController {
         const x = data.transferStates[b] * scale;
         const z = -data.transferStates[b + 1] * scale;
         const y = data.showGravityWell ? wellHeight(Math.hypot(x, z)) + 0.01 : 0.01;
-        const vx = data.transferStates[b + 2];
-        const vy = data.transferStates[b + 3];
-        const spd = Math.hypot(vx, vy);
+        const spd = Math.hypot(data.transferStates[b + 2], data.transferStates[b + 3]);
         speeds[i] = spd;
         if (spd < minS) minS = spd;
         if (spd > maxS) maxS = spd;
@@ -559,12 +807,8 @@ export class OrbitsStageController {
         pathArr[i * 3 + 1] = y;
         pathArr[i * 3 + 2] = z;
 
-        if (i % 3 === 0 || i === count - 1) {
-          curvePts.push(new Vector3(x, y, z));
-        }
-        if (i % Math.max(1, Math.floor(count / 14)) === 0) {
-          tickPositions.push(x, y, z);
-        }
+        if (i % 3 === 0 || i === count - 1) curvePts.push(new Vector3(x, y, z));
+        if (i % Math.max(1, Math.floor(count / 14)) === 0) tickPositions.push(x, y, z);
       }
 
       if (curvePts.length >= 2) {
@@ -575,12 +819,11 @@ export class OrbitsStageController {
           ),
         );
       }
-
       if (tickPositions.length > 0) {
         const ticksGeo = new BufferGeometry();
         ticksGeo.setAttribute("position", new BufferAttribute(new Float32Array(tickPositions), 3));
         this.dynamicGroup.add(
-          new Points(ticksGeo, new PointsMaterial({ color: colors.goldColor, size: 0.068 })),
+          new Points(ticksGeo, new PointsMaterial({ color: colors.goldColor, size: 0.064 })),
         );
       }
 
@@ -588,69 +831,66 @@ export class OrbitsStageController {
       this.animSpeeds = speeds;
       this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
       this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
-      this.animCov = null;
-      this.spawnSpacecraft(colors.cyanColor);
+      this.spawnSpacecraft(colors.cyanColor, 0.085);
     }
 
-    // 5. Departure & target planetary nodes seated on their equipotential orbits
+    // 5. Textured Earth and Mars nodes seated on their orbits
     const earthY = data.showGravityWell ? wellHeight(r1Unit) : 0;
     const marsY = data.showGravityWell ? wellHeight(r2Unit) : 0;
 
-    const earthDot = new Mesh(
-      new SphereGeometry(0.052, 20, 16),
+    const earthNode = new Mesh(
+      new SphereGeometry(0.068, 28, 20),
       new MeshStandardMaterial({
-        color: colors.cyanColor,
-        emissive: colors.cyanColor,
-        emissiveIntensity: 0.55,
-        roughness: 0.3,
+        map: this.assets.earthDayTex ?? undefined,
+        color: this.assets.earthDayTex ? 0xffffff : colors.cyanColor,
+        roughness: 0.45,
       }),
     );
-    earthDot.position.set(r1Unit, earthY, 0);
+    earthNode.position.set(r1Unit, earthY, 0);
+
+    const marsNode = new Mesh(
+      new SphereGeometry(0.056, 28, 20),
+      new MeshStandardMaterial({
+        map: this.assets.marsTex ?? undefined,
+        color: this.assets.marsTex ? 0xffffff : colors.vermilionColor,
+        roughness: 0.72,
+      }),
+    );
+    marsNode.position.set(-r2Unit, marsY, 0);
 
     const burn1Halo = new Mesh(
-      new RingGeometry(0.07, 0.095, 32),
+      new RingGeometry(0.085, 0.11, 32),
       new MeshBasicMaterial({
         color: colors.goldColor,
         side: DoubleSide,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.85,
       }),
     );
     burn1Halo.rotation.x = -Math.PI / 2;
     burn1Halo.position.set(r1Unit, earthY + 0.01, 0);
 
-    const marsDot = new Mesh(
-      new SphereGeometry(0.044, 20, 16),
-      new MeshStandardMaterial({
-        color: colors.vermilionColor,
-        emissive: colors.vermilionColor,
-        emissiveIntensity: 0.5,
-        roughness: 0.4,
-      }),
-    );
-    marsDot.position.set(-r2Unit, marsY, 0);
-
     const burn2Halo = new Mesh(
-      new RingGeometry(0.064, 0.088, 32),
+      new RingGeometry(0.075, 0.1, 32),
       new MeshBasicMaterial({
         color: colors.vermilionColor,
         side: DoubleSide,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.85,
       }),
     );
     burn2Halo.rotation.x = -Math.PI / 2;
     burn2Halo.position.set(-r2Unit, marsY + 0.01, 0);
 
-    this.dynamicGroup.add(earthDot, burn1Halo, marsDot, burn2Halo);
+    this.dynamicGroup.add(earthNode, burn1Halo, marsNode, burn2Halo);
 
     this.staticAnchors = [
-      { x: 0, y: 0.22, z: 0, text: "Sun", accent: "gold" },
+      { x: 0, y: 0.24, z: 0, text: "Sun", accent: "gold" },
       {
         x: r1Unit,
         y: earthY + 0.16,
         z: 0,
-        text: `Departure ${(data.r1Km / AU_KM).toFixed(2)} AU`,
+        text: `Earth ${(data.r1Km / AU_KM).toFixed(2)} AU`,
         accent: "cyan",
       },
       {
@@ -669,66 +909,8 @@ export class OrbitsStageController {
   ): void {
     const scale = 1.0 / EKF_UNIT_KM;
     const earthRadiusUnit = EARTH.radiusKm * scale;
+    this.addPhotorealisticEarth(earthRadiusUnit, data.isDark, true);
 
-    // 1. Procedural TSL Day/Night Shader Planet Earth (continents + sunlit limb + golden night lights)
-    const earthMat = new MeshBasicNodeMaterial();
-    const pLoc = TSL.positionLocal;
-    const continentNoise = TSL.sin(pLoc.x.mul(7.2))
-      .mul(TSL.cos(pLoc.z.mul(6.4)))
-      .add(TSL.sin(pLoc.y.mul(8.6).add(pLoc.z.mul(4.5))).mul(0.55));
-    const isLand = TSL.smoothstep(0.12, 0.38, continentNoise);
-    const oceanCol = TSL.color(data.isDark ? 0x051428 : 0x103052);
-    const landCol = TSL.color(data.isDark ? 0x113e4e : 0x1d5669);
-    const surfaceCol = TSL.mix(oceanCol, landCol, isLand);
-
-    const sunDir = TSL.vec3(0.75, 0.38, 0.54).normalize();
-    const nDotL = TSL.dot(TSL.normalWorld, sunDir);
-    const dayFactor = TSL.clamp(nDotL.add(0.18), 0.0, 1.0);
-    const nightFactor = TSL.clamp(nDotL.negate().sub(0.05), 0.0, 1.0);
-    const glintField = TSL.pow(
-      TSL.clamp(
-        TSL.sin(pLoc.x.mul(46.0))
-          .mul(TSL.cos(pLoc.z.mul(43.0)))
-          .mul(TSL.sin(pLoc.y.mul(39.0))),
-        0.0,
-        1.0,
-      ),
-      7.0,
-    );
-    const cityGlow = TSL.color(0xf5b942).mul(
-      glintField
-        .mul(isLand)
-        .mul(nightFactor)
-        .mul(data.isDark ? 1.8 : 0.45),
-    );
-    earthMat.colorNode = surfaceCol.mul(dayFactor.mul(0.95).add(0.22)).add(cityGlow);
-
-    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit, 64, 48), earthMat));
-
-    // Whisper-light latitude/longitude reference graticule
-    const graticuleGeo = new WireframeGeometry(new SphereGeometry(earthRadiusUnit * 1.005, 18, 12));
-    this.dynamicGroup.add(
-      new LineSegments(
-        graticuleGeo,
-        new LineBasicMaterial({
-          color: colors.cyanColor,
-          transparent: true,
-          opacity: data.isDark ? 0.14 : 0.12,
-        }),
-      ),
-    );
-
-    // 2. TSL Rayleigh Sapphire-Cyan Fresnel Atmospheric Halo
-    const atmoMat = new MeshBasicNodeMaterial();
-    const atmoFresnel = TSL.float(1.0).sub(TSL.abs(TSL.normalView.dot(TSL.positionViewDirection)));
-    atmoMat.colorNode = TSL.color(0x52c4ff);
-    atmoMat.opacityNode = TSL.pow(atmoFresnel, 2.5).mul(data.isDark ? 0.98 : 0.58);
-    atmoMat.transparent = true;
-    atmoMat.depthWrite = false;
-    atmoMat.blending = AdditiveBlending;
-    this.dynamicGroup.add(new Mesh(new SphereGeometry(earthRadiusUnit * 1.065, 48, 32), atmoMat));
-
-    // 3. Rotating equatorial topocentric radar station beacon
     const stationDot = new Mesh(
       new SphereGeometry(0.032, 14, 10),
       new MeshStandardMaterial({
@@ -783,9 +965,7 @@ export class OrbitsStageController {
         rawPos[i * 3] = visible ? rx : stationPos[i * 3];
         rawPos[i * 3 + 1] = 0.008;
         rawPos[i * 3 + 2] = visible ? rz : stationPos[i * 3 + 2];
-        if (visible) {
-          rawVisiblePts.push(rx, 0.008, rz);
-        }
+        if (visible) rawVisiblePts.push(rx, 0.008, rz);
 
         const ex = data.estStates[b4] * scale;
         const ez = -data.estStates[b4 + 1] * scale;
@@ -808,7 +988,6 @@ export class OrbitsStageController {
           ),
         );
       }
-
       if (rawVisiblePts.length > 0) {
         const rawGeo = new BufferGeometry();
         rawGeo.setAttribute("position", new BufferAttribute(new Float32Array(rawVisiblePts), 3));
@@ -837,7 +1016,6 @@ export class OrbitsStageController {
         );
       }
 
-      // Sweeping ground radar tracking beam (hidden during Earth-horizon blackout)
       const beamPositions = new Float32Array([
         stationPos[0],
         stationPos[1],
@@ -850,16 +1028,11 @@ export class OrbitsStageController {
       beamGeo.setAttribute("position", new BufferAttribute(beamPositions, 3));
       this.radarBeamLine = new Line(
         beamGeo,
-        new LineBasicMaterial({
-          color: colors.goldColor,
-          transparent: true,
-          opacity: 0.88,
-        }),
+        new LineBasicMaterial({ color: colors.goldColor, transparent: true, opacity: 0.88 }),
       );
       this.radarBeamPositions = beamPositions;
       this.craftGroup.add(this.radarBeamLine);
 
-      // True spacecraft marker so divergence from shrunk overconfident 3-sigma ellipse is directly visible
       const truthDot = new Mesh(
         new SphereGeometry(0.022, 12, 10),
         new MeshBasicMaterial({ color: 0xf8fafc }),
@@ -868,7 +1041,6 @@ export class OrbitsStageController {
       this.truthDotMesh = truthDot;
       this.craftGroup.add(truthDot);
 
-      // Translucent filled 3-sigma uncertainty disc + crisp perimeter ring (18x magnified proportion)
       const discGroup = new Group();
       const fillGeo = new CircleGeometry(1.0, 48);
       fillGeo.rotateX(-Math.PI / 2);
@@ -900,34 +1072,39 @@ export class OrbitsStageController {
       this.animSpeedMin = Number.isFinite(minS) ? minS : 0;
       this.animSpeedSpan = Math.max(1e-6, maxS - this.animSpeedMin);
       this.animCov = data.covEllipses ? new Float32Array(data.covEllipses) : null;
-      this.spawnSpacecraft(trackCol);
-
-      this.staticAnchors = [];
+      this.spawnSpacecraft(trackCol, 0.08);
     }
   }
 
-  private spawnSpacecraft(color: number): void {
+  private spawnSpacecraft(color: number, glbScale: number): void {
     const group = new Group();
-    const core = new Mesh(
-      new SphereGeometry(0.036, 16, 12),
-      new MeshStandardMaterial({
-        color,
-        emissive: color,
-        emissiveIntensity: 0.95,
-        roughness: 0.25,
-      }),
-    );
-    const halo = new Mesh(
-      new SphereGeometry(0.075, 16, 12),
+    if (this.assets.spacecraftTemplate) {
+      const model = this.assets.spacecraftTemplate.clone(true);
+      model.scale.setScalar(glbScale);
+      group.add(model);
+    } else {
+      const core = new Mesh(
+        new SphereGeometry(0.036, 16, 12),
+        new MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity: 0.95,
+          roughness: 0.25,
+        }),
+      );
+      group.add(core);
+    }
+    const beaconHalo = new Mesh(
+      new SphereGeometry(0.068, 16, 12),
       new MeshBasicMaterial({
         color,
         transparent: true,
-        opacity: 0.32,
+        opacity: 0.24,
         blending: AdditiveBlending,
         depthWrite: false,
       }),
     );
-    group.add(core, halo);
+    group.add(beaconHalo);
     this.craftMesh = group;
     this.craftGroup.add(group);
   }
@@ -1010,14 +1187,29 @@ export class OrbitsStageController {
     }
 
     if (hasCraft) {
-      if (this.currentMission === "hohmann" && craftSpeedKmS !== null) {
+      if (this.currentMission === "cannonball" && craftSpeedKmS !== null) {
+        const tag =
+          this.currentCannonOutcome === "suborbital"
+            ? `Suborbital (${craftSpeedKmS.toFixed(1)} km/s)`
+            : this.currentCannonOutcome === "escape"
+              ? `Escape (${craftSpeedKmS.toFixed(1)} km/s)`
+              : `Orbiting (${craftSpeedKmS.toFixed(1)} km/s)`;
+        drawPill(
+          craftX,
+          craftY,
+          craftZ,
+          tag,
+          this.currentCannonOutcome === "suborbital" ? "vermilion" : "cyan",
+          -18,
+        );
+      } else if (this.currentMission === "hohmann" && craftSpeedKmS !== null) {
         drawPill(craftX, craftY, craftZ, `Craft ${craftSpeedKmS.toFixed(1)} km/s`, "cyan", -16);
       } else if (this.currentMission === "ekf") {
         const tag =
           this.currentMeanNees > 10
-            ? `Divergent 3σ (NEES ${this.currentMeanNees.toFixed(1)})`
+            ? `Divergent 3-sigma (NEES ${this.currentMeanNees.toFixed(1)})`
             : this.currentHasMeasurement
-              ? "EKF 3σ Ellipse (18x)"
+              ? "3-sigma Uncertainty Ellipse"
               : "Predict Only (Blackout)";
         drawPill(
           craftX,
@@ -1048,7 +1240,8 @@ export class OrbitsStageController {
       this.lastTimestamp = now;
 
       if (!reduced) {
-        this.starPoints.rotation.y += dt * 0.008;
+        this.starPoints.rotation.y += dt * 0.006;
+        if (this.cloudShellMesh) this.cloudShellMesh.rotation.y += dt * 0.014;
       }
       this.updateCameraTransform(reduced ? 1.0 : 1.0 - Math.exp(-4.5 * dt));
 
@@ -1068,6 +1261,17 @@ export class OrbitsStageController {
           cy = this.animPath[b + 1];
           cz = this.animPath[b + 2];
           this.craftMesh.position.set(cx, cy, cz);
+
+          // Align sculpted spacecraft along flight tangent
+          const nxtIdx = Math.min(count - 1, idx + 1);
+          const prevIdx = Math.max(0, idx - 1);
+          const dx = this.animPath[nxtIdx * 3] - this.animPath[prevIdx * 3];
+          const dy = this.animPath[nxtIdx * 3 + 1] - this.animPath[prevIdx * 3 + 1];
+          const dz = this.animPath[nxtIdx * 3 + 2] - this.animPath[prevIdx * 3 + 2];
+          if (Math.hypot(dx, dy, dz) > 1e-6) {
+            this.scratchLookAt.set(cx + dx, cy + dy, cz + dz);
+            this.craftMesh.lookAt(this.scratchLookAt);
+          }
           hasCraft = true;
 
           if (this.truthDotMesh && this.animTruthPos) {
@@ -1077,7 +1281,6 @@ export class OrbitsStageController {
               this.animTruthPos[b + 2],
             );
           }
-
           if (this.stationDotMesh && this.animStationPos) {
             this.stationDotMesh.position.set(
               this.animStationPos[b],
@@ -1091,9 +1294,7 @@ export class OrbitsStageController {
 
           if (this.animSpeeds) {
             speedKmS = this.animSpeeds[idx];
-            if (this.onSpeedSample) {
-              this.onSpeedSample((speedKmS - this.animSpeedMin) / this.animSpeedSpan);
-            }
+            this.onSpeedSample?.((speedKmS - this.animSpeedMin) / this.animSpeedSpan);
           }
 
           if (
@@ -1118,7 +1319,6 @@ export class OrbitsStageController {
           }
 
           if (this.covDiscGroup && this.animCov) {
-            // Unclamped proportional 3-sigma Mahalanobis ellipse (18x visual scale so growth & sabotage are visible)
             const scale = (1.0 / EKF_UNIT_KM) * 18.0;
             const a = Math.max(0.004, this.animCov[b] * scale);
             const bAxis = Math.max(0.004, this.animCov[b + 1] * scale);
@@ -1144,6 +1344,13 @@ export class OrbitsStageController {
     this.resizeObserver?.disconnect();
     this.intersectionObserver?.disconnect();
     disposeGroupContents(this.worldGroup);
+    this.assets.earthDayTex?.dispose();
+    this.assets.earthNightTex?.dispose();
+    this.assets.earthCloudsTex?.dispose();
+    this.assets.marsTex?.dispose();
+    this.assets.sunTex?.dispose();
+    this.assets.skyTex?.dispose();
+    this.envRenderTarget?.dispose?.();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.host) {
       this.host.removeChild(this.renderer.domElement);

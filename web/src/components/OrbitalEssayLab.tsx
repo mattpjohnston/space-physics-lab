@@ -3,23 +3,22 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { OrbitsStageController, StageCameraPreset } from "../graphics/OrbitsStageController";
 import { useOrbitWorker } from "../hooks/useOrbitWorker";
 import { createLocalProgressStore } from "../lib/progressStore";
-import { LAB1_CROSS_LAB_LINKS, LAB1_SOURCES, exportSocraticMarkdown } from "../lib/socratic";
 import { useLabTheme } from "../lib/theme";
-import { EARTH, MARS } from "../physics/orbits";
+import { EARTH, MARS, orbitalPeriod, visVivaSpeed } from "../physics/orbits";
 import { SpaceTopBar } from "./SpaceTopBar";
-import { EkfNeesChart, TsiolkovskyChart } from "./TelemetryCharts";
+import { TsiolkovskyChart } from "./TelemetryCharts";
 
 const progressStore = createLocalProgressStore();
 
 const BEAT_CAMERA: readonly {
   readonly id: string;
-  readonly mission: "hohmann" | "ekf";
+  readonly mission: "cannonball" | "hohmann";
   readonly camera: StageCameraPreset;
 }[] = [
   {
-    id: "beat-predict",
-    mission: "hohmann",
-    camera: { azimuth: 0.68, polar: 1.04, radius: 4.45, panOffset: -0.45 },
+    id: "beat-cannonball",
+    mission: "cannonball",
+    camera: { azimuth: 0.62, polar: 1.05, radius: 3.15, panOffset: -0.45 },
   },
   {
     id: "beat-funnel",
@@ -27,19 +26,19 @@ const BEAT_CAMERA: readonly {
     camera: { azimuth: 0.92, polar: 0.78, radius: 3.1, panOffset: -0.44 },
   },
   {
+    id: "beat-kepler",
+    mission: "cannonball",
+    camera: { azimuth: 0.45, polar: 0.85, radius: 3.85, panOffset: -0.45 },
+  },
+  {
+    id: "beat-hohmann",
+    mission: "hohmann",
+    camera: { azimuth: 0.68, polar: 1.04, radius: 4.4, panOffset: -0.45 },
+  },
+  {
     id: "beat-rocket",
     mission: "hohmann",
-    camera: { azimuth: 0.45, polar: 0.62, radius: 4.15, panOffset: -0.46 },
-  },
-  {
-    id: "beat-ekf",
-    mission: "ekf",
-    camera: { azimuth: 0.72, polar: 1.06, radius: 3.35, panOffset: -0.44 },
-  },
-  {
-    id: "beat-sabotage",
-    mission: "ekf",
-    camera: { azimuth: 1.12, polar: 0.96, radius: 3.15, panOffset: -0.44 },
+    camera: { azimuth: 0.48, polar: 0.65, radius: 4.15, panOffset: -0.46 },
   },
 ];
 
@@ -67,6 +66,8 @@ function GlossaryChip(props: GlossaryChipProps) {
   );
 }
 
+const CANNONBALL_ALT_KM = 250;
+
 export function OrbitalEssayLab() {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitsStageController | null>(null);
@@ -74,79 +75,61 @@ export function OrbitalEssayLab() {
   const stageTitleId = useId();
 
   const { isDark, toggleTheme } = useLabTheme();
-  const { hohmannData, ekfData, workerError, requestHohmann, requestEkf } = useOrbitWorker();
-  const [webGpuReady, setWebGpuReady] = useState<"loading" | "ready" | "fallback">("loading");
+  const { hohmannData, cannonballData, workerError, requestHohmann, requestCannonball } =
+    useOrbitWorker();
+  const [stageReady, setStageReady] = useState<"loading" | "ready" | "fallback">("loading");
   const [activeBeat, setActiveBeat] = useState(0);
-  const [missionOverride, setMissionOverride] = useState<"auto" | "hohmann" | "ekf">("auto");
   const [depthMode, setDepthMode] = useState<"plain" | "engineer">("plain");
 
-  // Learner persistence state (neutral ballpark initial guess until user commits)
+  // Predict-before-seeing state (neutral ballpark initial estimates)
+  const [predCannonSpeed, setPredCannonSpeed] = useState("4.0");
+  const [cannonCommitted, setCannonCommitted] = useState(false);
+
   const [predDv, setPredDv] = useState("4.0");
   const [predDays, setPredDays] = useState("180");
-  const [pfCommitted, setPfCommitted] = useState(false);
+  const [marsCommitted, setMarsCommitted] = useState(false);
+
   const [checkChoices, setCheckChoices] = useState<Record<string, string>>({});
 
-  // Interactive physics knobs
+  // Interactive physics parameters
+  const [launchSpeedKmS, setLaunchSpeedKmS] = useState(7.76);
+  const [keplerSpeedKmS, setKeplerSpeedKmS] = useState(9.2);
   const [showGravityWell, setShowGravityWell] = useState(true);
   const [targetAu, setTargetAu] = useState(
     (MARS.semiMajorAxisKm ?? 227939200) / (EARTH.semiMajorAxisKm ?? 149597870.7),
   );
   const [ispS, setIspS] = useState(350);
-  const [eccentricity, setEccentricity] = useState(0.25);
-  const [rangeSigmaKm, setRangeSigmaKm] = useState(25);
-  const bearingSigmaMrad = 2.0;
-  const [sabotageEkf, setSabotageEkf] = useState(false);
-  const [copiedBanner, setCopiedBanner] = useState(false);
 
-  const currentMission =
-    missionOverride === "auto" ? (BEAT_CAMERA[activeBeat]?.mission ?? "hohmann") : missionOverride;
+  const effectiveMission: "cannonball" | "hohmann" =
+    BEAT_CAMERA[activeBeat]?.mission ?? "cannonball";
+  const activeSpeedKmS = activeBeat === 2 ? keplerSpeedKmS : launchSpeedKmS;
 
   useEffect(() => {
-    void progressStore.load().then((snap) => {
-      if (snap.preferences["depthMode"] === "engineer") {
+    void progressStore.load().then((data) => {
+      if (data.preferences.depthMode === "engineer") {
         setDepthMode("engineer");
       }
-      const savedEntry = snap.decisions["earth-mars-hohmann-budget"];
-      if (savedEntry?.chosenOption) {
+      const cannonOpt = data.decisions["unit1-cannonball-speed"]?.chosenOption;
+      if (cannonOpt) {
+        setPredCannonSpeed(cannonOpt);
+        setCannonCommitted(true);
+      }
+      const marsOpt = data.decisions["unit1-mars-hohmann"]?.chosenOption;
+      if (marsOpt) {
         try {
-          const parsed = JSON.parse(savedEntry.chosenOption) as { dv?: string; days?: string };
-          if (typeof parsed.dv === "string") setPredDv(parsed.dv);
-          if (typeof parsed.days === "string") setPredDays(parsed.days);
+          const parsed = JSON.parse(marsOpt) as {
+            dv?: string;
+            days?: string;
+          };
+          if (parsed.dv) setPredDv(parsed.dv);
+          if (parsed.days) setPredDays(parsed.days);
+          setMarsCommitted(true);
         } catch {
-          // Ignore invalid JSON
+          // ignore malformed historical storage
         }
-        setPfCommitted(true);
       }
-      const nextChecks: Record<string, string> = {};
-      for (const k of ["check-hohmann-propellant", "check-ekf-observability"]) {
-        const val = snap.decisions[k]?.chosenOption;
-        if (val) nextChecks[k] = val;
-      }
-      setCheckChoices(nextChecks);
     });
-  }, []);
-
-  useEffect(() => {
-    const sections = Array.from(document.querySelectorAll<HTMLElement>("[data-beat-index]"));
-    if (sections.length === 0) return;
-
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const idx = Number(entry.target.getAttribute("data-beat-index"));
-            if (Number.isInteger(idx)) {
-              setMissionOverride("auto");
-              setActiveBeat(idx);
-            }
-          }
-        }
-      },
-      { rootMargin: "-32% 0px -32% 0px", threshold: 0.15 },
-    );
-
-    for (const el of sections) io.observe(el);
-    return () => io.disconnect();
+    void progressStore.setPreference("lastRoute", "/labs/orbital-mechanics");
   }, []);
 
   useEffect(() => {
@@ -161,11 +144,12 @@ export function OrbitalEssayLab() {
           ctrl.dispose();
           return;
         }
+        ctrl.setCameraPreset(BEAT_CAMERA[0].camera);
         controllerRef.current = ctrl;
-        setWebGpuReady("ready");
+        setStageReady("ready");
       })
       .catch(() => {
-        if (active) setWebGpuReady("fallback");
+        if (active) setStageReady("fallback");
       });
 
     return () => {
@@ -177,168 +161,151 @@ export function OrbitalEssayLab() {
 
   useEffect(() => {
     const r1Km = EARTH.semiMajorAxisKm ?? 149597870.7;
+    requestCannonball({
+      altitudeKm: CANNONBALL_ALT_KM,
+      launchSpeedKmS: activeSpeedKmS,
+      steps: 260,
+    });
     requestHohmann({
       r1Km,
       r2Km: r1Km * targetAu,
       ispS,
       steps: 180,
     });
-  }, [targetAu, ispS, requestHohmann]);
+  }, [activeSpeedKmS, targetAu, ispS, requestCannonball, requestHohmann]);
 
   useEffect(() => {
-    requestEkf({
-      rangeSigmaKm,
-      bearingSigmaRad: bearingSigmaMrad * 1e-3,
-      eccentricity,
-      seed: 42,
-      filterRScale: sabotageEkf ? 0.06 : 1.0,
-    });
-  }, [eccentricity, rangeSigmaKm, bearingSigmaMrad, sabotageEkf, requestEkf]);
+    const els = Array.from(document.querySelectorAll<HTMLElement>("[data-beat-index]"));
+    if (els.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestIdx = -1;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
+            bestRatio = entry.intersectionRatio;
+            bestIdx = Number(entry.target.getAttribute("data-beat-index"));
+          }
+        }
+        if (bestIdx >= 0) setActiveBeat(bestIdx);
+      },
+      { threshold: [0.35, 0.6], rootMargin: "-15% 0px -30% 0px" },
+    );
+
+    for (const el of els) observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const ctrl = controllerRef.current;
-    if (!ctrl || webGpuReady !== "ready") return;
-    const preset = BEAT_CAMERA[activeBeat];
-    if (preset) ctrl.setCameraPreset(preset.camera);
+    if (!ctrl || stageReady !== "ready") return;
+    ctrl.setCameraPreset((BEAT_CAMERA[activeBeat] ?? BEAT_CAMERA[0]).camera);
 
     const r1Km = EARTH.semiMajorAxisKm ?? 149597870.7;
-    if (currentMission === "hohmann" && hohmannData) {
+    if (effectiveMission === "cannonball" && cannonballData) {
+      ctrl.updateScene({
+        mission: "cannonball",
+        isDark,
+        showGravityWell: false,
+        r1Km: EARTH.radiusKm,
+        r2Km: EARTH.radiusKm,
+        cannonballStates: cannonballData.trajectory.states,
+        cannonballOutcome: cannonballData.trajectory.outcome,
+        cannonballSpeedKmS: activeSpeedKmS,
+      });
+    } else if (effectiveMission === "hohmann" && hohmannData) {
       ctrl.updateScene({
         mission: "hohmann",
         isDark,
-        showGravityWell,
+        showGravityWell: activeBeat === 1 ? showGravityWell : activeBeat >= 3 && showGravityWell,
         r1Km: hohmannData.transfer.r1Km,
         r2Km: hohmannData.transfer.r2Km,
         transferStates: hohmannData.transferStates,
       });
-    } else if (currentMission === "ekf" && ekfData) {
+    } else {
       ctrl.updateScene({
-        mission: "ekf",
+        mission: effectiveMission,
         isDark,
-        showGravityWell: false,
+        showGravityWell,
         r1Km,
-        r2Km: hohmannData?.transfer.r2Km ?? r1Km * targetAu,
-        truthStates: ekfData.ekf.truthStates,
-        rawXY: ekfData.ekf.rawXY,
-        stationXY: ekfData.ekf.stationXY,
-        hasMeasurement: ekfData.ekf.hasMeasurement,
-        estStates: ekfData.ekf.estStates,
-        covEllipses: ekfData.ekf.covEllipses,
-        meanNees: ekfData.ekf.meanNees,
+        r2Km: r1Km * targetAu,
       });
     }
   }, [
     activeBeat,
-    currentMission,
+    effectiveMission,
     isDark,
     showGravityWell,
     targetAu,
+    activeSpeedKmS,
+    cannonballData,
     hohmannData,
-    ekfData,
-    webGpuReady,
+    stageReady,
   ]);
+
+  const activateBeat = (idx: number) => {
+    setActiveBeat(idx);
+  };
 
   const setAndSaveDepth = (next: "plain" | "engineer") => {
     setDepthMode(next);
     void progressStore.setPreference("depthMode", next);
   };
 
-  const commitPrediction = () => {
-    setPfCommitted(true);
+  const commitCannonPrediction = () => {
+    setCannonCommitted(true);
+    void progressStore.recordDecision("unit1-cannonball-speed", predCannonSpeed);
+  };
+
+  const commitMarsPrediction = () => {
+    setMarsCommitted(true);
     void progressStore.recordDecision(
-      "earth-mars-hohmann-budget",
+      "unit1-mars-hohmann",
       JSON.stringify({ dv: predDv, days: predDays }),
     );
   };
 
-  const answerCheck = (checkId: string, optionId: string) => {
-    setCheckChoices((prev) => ({ ...prev, [checkId]: optionId }));
-    void progressStore.recordDecision(checkId, optionId);
+  const answerCheck = (id: string, choice: string) => {
+    setCheckChoices((prev) => ({ ...prev, [id]: choice }));
+    void progressStore.recordDecision(id, choice);
   };
 
-  const activateBeat = (index: number, mode: "auto" | "hohmann" | "ekf") => {
-    setMissionOverride(mode);
-    setActiveBeat(index);
-  };
-
-  const copySocraticPacket = async () => {
-    const markdown = exportSocraticMarkdown({
-      labId: "lab-01-orbital-mechanics",
-      missionId:
-        currentMission === "hohmann" ? "earth-mars-hohmann-budget" : "noisy-polar-orbit-ekf",
-      activeLens: currentMission === "hohmann" ? "space" : "ml_estimation",
-      productiveFailureCommitted: pfCommitted,
-      learnerPrediction: {
-        predicted_total_dv_km_s: Number(predDv) || 0,
-        predicted_transfer_days: Number(predDays) || 0,
-      },
-      simulationState: {
-        target_au: targetAu,
-        isp_s: ispS,
-        eccentricity,
-        filter_r_scale: sabotageEkf ? 0.06 : 1.0,
-      },
-      groundTruth:
-        currentMission === "hohmann" && hohmannData
-          ? {
-              total_dv_km_s: Number(hohmannData.transfer.totalDvKmS.toFixed(4)),
-              transfer_time_days: Number(hohmannData.transfer.transferTimeDays.toFixed(1)),
-              propellant_mass_fraction: Number(hohmannData.propellantFraction.toFixed(4)),
-            }
-          : ekfData
-            ? {
-                ekf_position_rmse_km: Number(ekfData.ekf.positionRmseKm.toFixed(2)),
-                raw_position_rmse_km: Number(ekfData.ekf.rawPositionRmseKm.toFixed(2)),
-                mean_nees: Number(ekfData.ekf.meanNees.toFixed(2)),
-                visibility_pct: Number((ekfData.ekf.visibilityFraction * 100).toFixed(1)),
-              }
-            : {},
-      subskills: [
-        {
-          subskillId: "1A.4",
-          label: "Hohmann transfer orbits and delta-v budgets",
-          level: pfCommitted ? 3 : 1,
-          lens: "space",
-        },
-        {
-          subskillId: "1B.3",
-          label: "EKF NEES consistency and polar radar fusion",
-          level: sabotageEkf ? 4 : 2,
-          lens: "ml_estimation",
-        },
-      ],
-      sources: LAB1_SOURCES,
-      crossLabLinks: LAB1_CROSS_LAB_LINKS,
-      promptQuestion:
-        "Why does heliocentric Earth-to-Mars delta-v (~5.59 km/s) demand >80% chemical propellant mass, and how does the EKF predict position and velocity through Earth horizon blackouts?",
-    });
-
-    try {
-      await navigator.clipboard.writeText(markdown);
-      setCopiedBanner(true);
-      window.setTimeout(() => setCopiedBanner(false), 2600);
-    } catch {
-      setCopiedBanner(false);
-    }
-  };
-
-  const masteryCount =
-    (pfCommitted ? 1 : 0) +
-    (checkChoices["check-hohmann-propellant"] === "exp" ? 1 : 0) +
-    (checkChoices["check-ekf-observability"] === "jacobian" ? 1 : 0);
+  const rCannonKm = EARTH.radiusKm + CANNONBALL_ALT_KM;
+  const circularSpeedKmS =
+    cannonballData?.trajectory.circularSpeedKmS ?? Math.sqrt(EARTH.muKm3S2 / rCannonKm);
+  const escapeSpeedKmS = cannonballData?.trajectory.escapeSpeedKmS ?? circularSpeedKmS * Math.SQRT2;
+  const specificEnergy =
+    cannonballData?.trajectory.specificEnergyKm2S2 ??
+    0.5 * activeSpeedKmS * activeSpeedKmS - EARTH.muKm3S2 / rCannonKm;
+  const keplerEcc = cannonballData?.trajectory.eccentricity ?? 0.3;
+  const keplerSemiMajorKm =
+    specificEnergy < 0 ? -EARTH.muKm3S2 / (2 * specificEnergy) : rCannonKm * 3.0;
+  const keplerPeriodMin =
+    specificEnergy < 0 ? orbitalPeriod(keplerSemiMajorKm, EARTH.muKm3S2) / 60 : Infinity;
+  const speedAtApoapsis =
+    cannonballData && specificEnergy < 0
+      ? visVivaSpeed(
+          EARTH.radiusKm + Math.max(CANNONBALL_ALT_KM, cannonballData.trajectory.apoapsisAltKm),
+          keplerSemiMajorKm,
+          EARTH.muKm3S2,
+        )
+      : 0;
 
   const baselineHohmannDv = hohmannData?.transfer.totalDvKmS ?? 5.594;
   const baselineHohmannDays = hohmannData?.transfer.transferTimeDays ?? 258.9;
+  const masteryCount =
+    (cannonCommitted ? 1 : 0) +
+    (marsCommitted ? 1 : 0) +
+    (checkChoices["unit1-check-propellant"] === "exp" ? 1 : 0);
 
   return (
     <div className="lab-shell">
       <div className="stage-backdrop" aria-labelledby={stageTitleId}>
         <div ref={stageHostRef} className="stage-canvas-host" />
-        {webGpuReady !== "ready" ? (
+        {stageReady !== "ready" ? (
           <div className="stage-fallback">
-            {webGpuReady === "loading"
-              ? "Initializing Three.js WebGPU observatory..."
-              : "WebGPU unavailable. Analytical telemetry remains active."}
+            {stageReady === "loading" ? "Loading 3D observatory..." : "2D telemetry view active."}
           </div>
         ) : null}
       </div>
@@ -382,406 +349,396 @@ export function OrbitalEssayLab() {
         <div className="essay-column">
           {workerError ? <div className="error-banner">{workerError}</div> : null}
 
-          {/* Beat 0: Productive Failure Gate */}
+          {/* Chapter 1: Newton's Cannonball */}
           <section
             data-beat-index="0"
             data-active={activeBeat === 0}
             className="essay-beat"
             tabIndex={-1}
-            onMouseEnter={() => activateBeat(0, "auto")}
-            onFocus={() => activateBeat(0, "auto")}
+            onClick={() => activateBeat(0)}
+            onFocus={() => activateBeat(0)}
           >
-            <span className="beat-step">Step 01 | Predict before seeing</span>
-            <h1 id={stageTitleId} className="beat-h2">
-              How hard is it to fly to Mars?
+            <span className="beat-step">Chapter 01 | Predict before seeing</span>
+            <h1 id={stageTitleId} className="beat-h1">
+              Why do satellites stay up without engines burning?
             </h1>
             <p className="essay-prose">
               {depthMode === "plain"
-                ? "A spacecraft leaving Earth already moves fast around the Sun. Before revealing the physics solver, type your honest guess for the extra speed push (delta-v) and travel days required for a fuel-saving transfer orbit to Mars."
-                : "Commit an a priori estimate for the total two-impulse Hohmann speed increment and half-ellipse transfer duration between Earth circular orbit (1.00 AU) and Mars (1.52 AU)."}
+                ? "Picture firing a spacecraft horizontally off a 250 km high mountain above Earth. Too slow and gravity pulls it straight down into the ocean. Fast enough and Earth's round surface curves away underneath just as quickly as the spacecraft falls."
+                : "Orbiting is continuous free fall. At radius r = R_earth + 250 km = 6,628 km, Earth's inverse-square acceleration g = mu / r^2 equals centripetal acceleration v^2 / r precisely when v = sqrt(mu / r)."}
             </p>
             <div className="glossary-row">
               <GlossaryChip
-                term="Delta-v"
-                summary="Total change in velocity required from rocket engine burns to reshape an orbit, measured in km/s."
+                term="Circular orbit speed"
+                summary="The exact horizontal speed where downward gravitational acceleration matches how fast the planet curves away (~7.76 km/s at 250 km altitude)."
               />
               <GlossaryChip
-                term="Hohmann transfer"
-                summary="A two-burn ellipse tangent to both starting and destination circular orbits that minimizes total fuel energy."
+                term="Escape speed"
+                summary="sqrt(2) times circular speed (~10.97 km/s at 250 km). Above this threshold, total mechanical energy becomes positive and gravity can never pull the spacecraft back."
               />
             </div>
-            <div className="input-row">
-              <label className="field-label">
-                Total Δv guess (km/s)
+
+            <div className="pf-card">
+              <span className="track-name">Your hypothesis first</span>
+              <p className="essay-prose">
+                At 250 km altitude (roughly half of ISS height), roughly how fast horizontally in
+                km/s must you fire the probe to fall completely around Earth instead of crashing?
+              </p>
+              <label className="pf-field">
+                <span>Launch speed estimate (km/s)</span>
                 <input
                   type="number"
-                  step="0.1"
-                  className="num-input"
-                  value={predDv}
-                  onChange={(e) => setPredDv(e.target.value)}
+                  step="0.2"
+                  className="pf-input"
+                  value={predCannonSpeed}
+                  onChange={(e) => setPredCannonSpeed(e.target.value)}
                 />
               </label>
-              <label className="field-label">
-                Transfer days guess
-                <input
-                  type="number"
-                  step="1"
-                  className="num-input"
-                  value={predDays}
-                  onChange={(e) => setPredDays(e.target.value)}
-                />
-              </label>
-            </div>
-            <div>
-              <button type="button" className="primary-cta" onClick={commitPrediction}>
-                {pfCommitted
-                  ? "Prediction committed (ground truth unlocked)"
-                  : "Commit prediction and unlock solver"}
+              <button type="button" className="primary-cta" onClick={commitCannonPrediction}>
+                {cannonCommitted
+                  ? "Prediction logged (fire test shot)"
+                  : "Commit prediction & unlock gun"}
               </button>
             </div>
 
-            {pfCommitted && hohmannData ? (
+            {cannonCommitted ? (
+              <>
+                <label className="slider-row">
+                  <span className="slider-head">
+                    <span>Cannonball launch speed at 250 km</span>
+                    <span className="slider-val">{launchSpeedKmS.toFixed(2)} km/s</span>
+                  </span>
+                  <input
+                    type="range"
+                    className="range-input"
+                    min="4.0"
+                    max="11.5"
+                    step="0.05"
+                    value={launchSpeedKmS}
+                    style={sliderStyle(launchSpeedKmS, 4.0, 11.5)}
+                    onChange={(e) => {
+                      activateBeat(0);
+                      setLaunchSpeedKmS(Number(e.target.value));
+                    }}
+                  />
+                </label>
+
+                <div className="inline-metrics">
+                  <div className="metric-pill">
+                    <span className="stat-k">Trajectory outcome</span>
+                    <span className="stat-v">
+                      {cannonballData?.trajectory.outcome === "suborbital"
+                        ? "Suborbital crash"
+                        : cannonballData?.trajectory.outcome === "escape"
+                          ? "Escape hyperbola"
+                          : "Bound orbit"}
+                    </span>
+                  </div>
+                  <div className="metric-pill">
+                    <span className="stat-k">Circular / Escape</span>
+                    <span className="stat-v">
+                      {circularSpeedKmS.toFixed(2)} / {escapeSpeedKmS.toFixed(2)} km/s
+                    </span>
+                  </div>
+                </div>
+                <p className="essay-prose">
+                  Your guess ({predCannonSpeed} km/s) meets the real horizon threshold at{" "}
+                  <strong>{circularSpeedKmS.toFixed(2)} km/s</strong>, or more than{" "}
+                  <strong>27,900 km/h</strong>. Every astronaut aboard a space station is falling
+                  free around Earth at nearly eight kilometers every second.
+                </p>
+              </>
+            ) : (
+              <p className="essay-prose">
+                Lock in your speed estimate above to unlock the live horizontal launch cannon over
+                Earth.
+              </p>
+            )}
+          </section>
+
+          {/* Chapter 2: Gravity Funnel & Energy Conservation */}
+          <section
+            data-beat-index="1"
+            data-active={activeBeat === 1}
+            className="essay-beat"
+            tabIndex={-1}
+            onClick={() => activateBeat(1)}
+            onFocus={() => activateBeat(1)}
+          >
+            <span className="beat-step">Chapter 02 | Gravity as a funnel</span>
+            <h2 className="beat-h2">Why gravity pulls harder close in</h2>
+            <p className="essay-prose">
+              {depthMode === "plain"
+                ? "Picture space as a smooth rubber funnel sloping down toward the Sun. Falling inward converts height into raw speed; climbing back out trades speed for altitude. That accounting stays balanced at every point along the orbit."
+                : "Total specific mechanical energy eps = v^2 / 2 - mu / r stays strictly invariant in an inverse-square central potential. Bound trajectories have eps < 0 (trapped inside the funnel); escape happens exactly at eps >= 0."}
+            </p>
+            <div className="cta-row">
+              <button
+                type="button"
+                className="rail-btn"
+                data-active={showGravityWell}
+                onClick={() => {
+                  activateBeat(1);
+                  setShowGravityWell((v) => !v);
+                }}
+              >
+                {showGravityWell ? "Gravity funnel: Visible" : "Gravity funnel: Hidden"}
+              </button>
+            </div>
+            <div className="inline-metrics">
+              <div className="metric-pill">
+                <span className="stat-k">Current specific energy</span>
+                <span className="stat-v">{specificEnergy.toFixed(2)} km²/s²</span>
+              </div>
+              <div className="metric-pill">
+                <span className="stat-k">Energy regime</span>
+                <span className="stat-v">
+                  {specificEnergy < 0 ? "Bound (eps < 0)" : "Unbound (eps >= 0)"}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Chapter 3: Ellipses & Kepler's Laws */}
+          <section
+            data-beat-index="2"
+            data-active={activeBeat === 2}
+            className="essay-beat"
+            tabIndex={-1}
+            onClick={() => activateBeat(2)}
+            onFocus={() => activateBeat(2)}
+          >
+            <span className="beat-step">Chapter 03 | Ellipses and Kepler&apos;s laws</span>
+            <h2 className="beat-h2">Fire slightly faster and watch the circle stretch</h2>
+            <p className="essay-prose">
+              {depthMode === "plain"
+                ? "What happens if you launch faster than circular speed (7.76 km/s) without reaching escape velocity? The probe overshoots on the far side, climbs into a high elliptical loop, slows way down at its peak, and whips back through its low launch point faster than before."
+                : "Launching above v_circ stretches semi-major axis a = -mu / (2*eps) while holding periapsis fixed. Angular momentum h = r * v stays constant, forcing v_peri > v_apo (Kepler II), while orbital period scales strictly as T = 2*pi*sqrt(a^3/mu) (Kepler III)."}
+            </p>
+
+            <label className="slider-row">
+              <span className="slider-head">
+                <span>Orbital speed at perigee (250 km)</span>
+                <span className="slider-val">{keplerSpeedKmS.toFixed(2)} km/s</span>
+              </span>
+              <input
+                type="range"
+                className="range-input"
+                min="7.75"
+                max="10.50"
+                step="0.05"
+                value={keplerSpeedKmS}
+                style={sliderStyle(keplerSpeedKmS, 7.75, 10.5)}
+                onChange={(e) => {
+                  activateBeat(2);
+                  setKeplerSpeedKmS(Number(e.target.value));
+                }}
+              />
+            </label>
+
+            <div className="inline-metrics">
+              <div className="metric-pill">
+                <span className="stat-k">Eccentricity e</span>
+                <span className="stat-v">{keplerEcc.toFixed(3)}</span>
+              </div>
+              <div className="metric-pill">
+                <span className="stat-k">Apoapsis altitude</span>
+                <span className="stat-v">
+                  {cannonballData
+                    ? `${Math.round(cannonballData.trajectory.apoapsisAltKm).toLocaleString()} km`
+                    : "-"}
+                </span>
+              </div>
+              <div className="metric-pill">
+                <span className="stat-k">Speed at high point</span>
+                <span className="stat-v">{speedAtApoapsis.toFixed(2)} km/s</span>
+              </div>
+              <div className="metric-pill">
+                <span className="stat-k">Orbital period</span>
+                <span className="stat-v">
+                  {Number.isFinite(keplerPeriodMin)
+                    ? `${keplerPeriodMin.toFixed(0)} min`
+                    : "Unbound"}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Chapter 4: Earth-to-Mars Hohmann Transfer */}
+          <section
+            data-beat-index="3"
+            data-active={activeBeat === 3}
+            className="essay-beat"
+            tabIndex={-1}
+            onClick={() => activateBeat(3)}
+            onFocus={() => activateBeat(3)}
+          >
+            <span className="beat-step">Chapter 04 | Flying between worlds</span>
+            <h2 className="beat-h2">Why spacecraft take curved ellipses to Mars</h2>
+            <p className="essay-prose">
+              {depthMode === "plain"
+                ? "Because planetary fuel costs scale exponentially, missions do not aim straight at Mars. Instead, they fire once along Earth's motion to turn Earth's orbit into a stretched transfer ellipse whose outer edge kisses Mars months later."
+                : "A minimum-energy Hohmann ellipse sets r_p = 1.000 AU and r_a = 1.524 AU around the Sun, requiring delta-v1 at Earth departure plus delta-v2 at Mars arrival over exactly half an orbital period."}
+            </p>
+
+            <div className="pf-card">
+              <span className="track-name">Estimate the Earth-to-Mars transfer</span>
+              <div className="input-row">
+                <label className="pf-field">
+                  <span>Predicted total Δv (km/s)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    className="pf-input"
+                    value={predDv}
+                    onChange={(e) => setPredDv(e.target.value)}
+                  />
+                </label>
+                <label className="pf-field">
+                  <span>Predicted flight days</span>
+                  <input
+                    type="number"
+                    step="1"
+                    className="pf-input"
+                    value={predDays}
+                    onChange={(e) => setPredDays(e.target.value)}
+                  />
+                </label>
+              </div>
+              <button type="button" className="primary-cta" onClick={commitMarsPrediction}>
+                {marsCommitted ? "Transfer prediction saved" : "Commit prediction & compute orbit"}
+              </button>
+            </div>
+
+            {marsCommitted && hohmannData ? (
               <div className="inline-metrics">
-                <div>
-                  <span className="stat-k">Total Hohmann Δv</span>
+                <div className="metric-pill">
+                  <span className="stat-k">Computed Hohmann Δv</span>
                   <span className="stat-v">{hohmannData.transfer.totalDvKmS.toFixed(3)} km/s</span>
                 </div>
-                <div>
-                  <span className="stat-k">Transfer Time</span>
+                <div className="metric-pill">
+                  <span className="stat-k">Flight duration</span>
                   <span className="stat-v">
                     {hohmannData.transfer.transferTimeDays.toFixed(1)} days
-                  </span>
-                </div>
-                <div>
-                  <span className="stat-k">Departure / Arrival</span>
-                  <span className="stat-v">
-                    {hohmannData.transfer.dv1KmS.toFixed(2)} +{" "}
-                    {hohmannData.transfer.dv2KmS.toFixed(2)}
-                  </span>
-                </div>
-                <div>
-                  <span className="stat-k">Propellant Mass</span>
-                  <span className="stat-v">
-                    {(hohmannData.propellantFraction * 100).toFixed(1)}%
                   </span>
                 </div>
               </div>
             ) : null}
           </section>
 
-          {/* Beat 1: Conservation & -GM/r Gravity Well */}
+          {/* Chapter 5: Tsiolkovsky Propellant Cost */}
           <section
-            data-beat-index="1"
-            data-active={activeBeat === 1}
+            data-beat-index="4"
+            data-active={activeBeat === 4}
             className="essay-beat"
             tabIndex={-1}
-            onMouseEnter={() => activateBeat(1, "auto")}
-            onFocus={() => activateBeat(1, "auto")}
+            onClick={() => activateBeat(4)}
+            onFocus={() => activateBeat(4)}
           >
-            <span className="beat-step">Step 02 | Energy conservation and gravity wells</span>
-            <h2 className="beat-h2">Climb out of the solar potential funnel</h2>
+            <span className="beat-step">Chapter 05 | Why rockets are mostly fuel</span>
+            <h2 className="beat-h2">The exponential price of exhaust speed</h2>
             <p className="essay-prose">
               {depthMode === "plain"
-                ? "Notice how ticks along the transfer arc bunch near Mars and spread out near Earth. Gravity pulls hardest close to the Sun, trading speed for altitude while total mechanical energy stays fixed."
-                : "Every sub-stepped Velocity Verlet sample marks equal elapsed time. Kinetic energy increases deep in the -mu/r funnel near perihelion while total specific mechanical energy stays invariant to 1e-10."}
-            </p>
-            <div className="glossary-row">
-              <GlossaryChip
-                term="Symplectic Verlet"
-                summary="A time-reversible numerical integrator that preserves orbital energy bounds over thousands of steps instead of spiralling outward or inward."
-              />
-            </div>
-            {depthMode === "engineer" ? (
-              <pre className="formula-strip">
-                epsilon = v^2 / 2 - mu / r = -mu / (2a) [invariant along Keplerian ellipse]
-              </pre>
-            ) : null}
-            <label className="field-label">
-              <span>
-                <input
-                  type="checkbox"
-                  checked={showGravityWell}
-                  onChange={(e) => setShowGravityWell(e.target.checked)}
-                />{" "}
-                Render -GM/r equipotential isolines in 3D
-              </span>
-            </label>
-          </section>
-
-          {/* Beat 2: Tsiolkovsky Wall */}
-          <section
-            data-beat-index="2"
-            data-active={activeBeat === 2}
-            className="essay-beat"
-            tabIndex={-1}
-            onMouseEnter={() => activateBeat(2, "auto")}
-            onFocus={() => activateBeat(2, "auto")}
-          >
-            <span className="beat-step">Step 03 | Exponential propellant tax</span>
-            <h2 className="beat-h2">Why rockets are mostly empty fuel tanks</h2>
-            <p className="essay-prose">
-              {depthMode === "plain"
-                ? "Drag target distance past 2.0 AU or drop engine efficiency (Isp) below 300 s. Fuel share climbs above 85% because extra fuel carried for arrival itself has to be lifted at departure."
-                : "The Tsiolkovsky rocket equation relates mass fraction exponentially to dv / (Isp * g0). Doubling delta-v squares the initial-to-dry mass ratio rather than doubling fuel mass linearly."}
+                ? "Because every liter of propellant you pack for arrival has to be lifted by earlier propellant, doubling a trip's speed budget demands far more than twice the fuel. Most of any rocket standing on the pad is propellant tankage."
+                : "Inverting Tsiolkovsky's rocket equation gives m_prop / m_0 = 1 - exp(-delta_v / (I_sp * g_0)). Propellant fraction climbs exponentially toward 100% once delta_v outpaces engine exhaust velocity."}
             </p>
             <div className="glossary-row">
               <GlossaryChip
                 term="Specific impulse (Isp)"
-                summary="Rocket exhaust efficiency measured in seconds. Higher Isp extracts more velocity push from every kilogram of propellant."
+                summary="Fuel efficiency measured in seconds: higher Isp means faster exhaust gas, extracting more velocity push per kilogram burned."
               />
             </div>
+
             <label className="slider-row">
               <span className="slider-head">
-                <span>Target Semi-Major Axis</span>
+                <span>Target orbit radius (1.52 AU = Mars)</span>
                 <span className="slider-val">{targetAu.toFixed(2)} AU</span>
               </span>
               <input
                 type="range"
                 className="range-input"
                 min="1.10"
-                max="2.50"
-                step="0.01"
+                max="3.20"
+                step="0.02"
                 value={targetAu}
-                style={sliderStyle(targetAu, 1.1, 2.5)}
-                onChange={(e) => setTargetAu(Number(e.target.value))}
+                style={sliderStyle(targetAu, 1.1, 3.2)}
+                onChange={(e) => {
+                  activateBeat(4);
+                  setTargetAu(Number(e.target.value));
+                }}
               />
             </label>
             <label className="slider-row">
               <span className="slider-head">
-                <span>Engine Specific Impulse (Isp)</span>
+                <span>Engine specific impulse Isp</span>
                 <span className="slider-val">{ispS.toFixed(0)} s</span>
               </span>
               <input
                 type="range"
                 className="range-input"
-                min="220"
-                max="900"
-                step="10"
-                value={ispS}
-                style={sliderStyle(ispS, 220, 900)}
-                onChange={(e) => setIspS(Number(e.target.value))}
-              />
-            </label>
-            {hohmannData ? (
-              <TsiolkovskyChart deltaVKmS={hohmannData.transfer.totalDvKmS} ispS={ispS} />
-            ) : null}
-
-            <div className="checkpoint-block">
-              <span className="essay-prose">
-                Checkpoint: Why does cutting Isp in half shrink payload so sharply?
-              </span>
-              <button
-                type="button"
-                className="choice-btn"
-                data-state={
-                  checkChoices["check-hohmann-propellant"] === "exp" ? "correct" : undefined
-                }
-                onClick={() => answerCheck("check-hohmann-propellant", "exp")}
-              >
-                Propellant fraction scales exponentially as 1 - exp(-dv / (Isp * g0)).
-              </button>
-              <button
-                type="button"
-                className="choice-btn"
-                data-state={
-                  checkChoices["check-hohmann-propellant"] === "linear" ? "wrong" : undefined
-                }
-                onClick={() => answerCheck("check-hohmann-propellant", "linear")}
-              >
-                Solar gravity-well depth doubles inside 1 AU.
-              </button>
-            </div>
-          </section>
-
-          {/* Beat 3: Polar Radar + Joseph-Form EKF */}
-          <section
-            data-beat-index="3"
-            data-active={activeBeat === 3}
-            className="essay-beat"
-            tabIndex={-1}
-            onMouseEnter={() => activateBeat(3, "ekf")}
-            onFocus={() => activateBeat(3, "ekf")}
-          >
-            <span className="beat-step">Step 04 | Topocentric radar and state estimation</span>
-            <h2 className="beat-h2">Tracking across horizon blackouts</h2>
-            <p className="essay-prose">
-              {depthMode === "plain"
-                ? "A surface radar rotating with Earth only sees the spacecraft when it rises above the horizon (~56% of each orbit). An Extended Kalman Filter blends noisy radar pings with orbital gravity equations so estimates stay accurate even in blackout gaps."
-                : "The surface station rotates on the equator and gates observations below a 5-degree horizon mask (~44% blackout). A Joseph-form EKF propagating joint 4x4 RK4 variational state-transition matrices recovers velocity and keeps mean NEES near 4.0."}
-            </p>
-            <div className="glossary-row">
-              <GlossaryChip
-                term="Horizon blackout"
-                summary="Intervals where Earth itself sits between a ground radar dish and the orbiting spacecraft, forcing predict-only coasting."
-              />
-              <GlossaryChip
-                term="Extended Kalman Filter"
-                summary="A recursive estimator that updates state mean and uncertainty covariance by linearizing nonlinear dynamics along the predicted orbit."
-              />
-            </div>
-            {depthMode === "engineer" ? (
-              <pre className="formula-strip">
-                dPhi/dt = J(x) Phi, P = (I - K H) P (I - K H)^T + K R K^T [Joseph covariance]
-              </pre>
-            ) : null}
-            {ekfData ? (
-              <div className="inline-metrics">
-                <div>
-                  <span className="stat-k">Raw Radar RMSE</span>
-                  <span className="stat-v">{ekfData.ekf.rawPositionRmseKm.toFixed(2)} km</span>
-                </div>
-                <div>
-                  <span className="stat-k">EKF Position RMSE</span>
-                  <span className="stat-v">{ekfData.ekf.positionRmseKm.toFixed(2)} km</span>
-                </div>
-                <div>
-                  <span className="stat-k">Velocity RMSE</span>
-                  <span className="stat-v">
-                    {(ekfData.ekf.velocityRmseKmS * 1000).toFixed(2)} m/s
-                  </span>
-                </div>
-                <div>
-                  <span className="stat-k">Mean NEES (4 DOF)</span>
-                  <span className="stat-v" data-alert={ekfData.ekf.meanNees > 10}>
-                    {ekfData.ekf.meanNees.toFixed(2)}
-                  </span>
-                </div>
-                <div>
-                  <span className="stat-k">Radar visibility</span>
-                  <span className="stat-v">
-                    {(ekfData.ekf.visibilityFraction * 100).toFixed(1)}%
-                  </span>
-                </div>
-              </div>
-            ) : null}
-
-            <label className="slider-row">
-              <span className="slider-head">
-                <span>Orbital Eccentricity (e)</span>
-                <span className="slider-val">{eccentricity.toFixed(2)}</span>
-              </span>
-              <input
-                type="range"
-                className="range-input"
-                min="0.05"
-                max="0.55"
-                step="0.01"
-                value={eccentricity}
-                style={sliderStyle(eccentricity, 0.05, 0.55)}
-                onChange={(e) => {
-                  setMissionOverride("ekf");
-                  setActiveBeat(3);
-                  setEccentricity(Number(e.target.value));
-                }}
-              />
-            </label>
-            <label className="slider-row">
-              <span className="slider-head">
-                <span>Radar Range Noise (sigma_r)</span>
-                <span className="slider-val">{rangeSigmaKm.toFixed(0)} km</span>
-              </span>
-              <input
-                type="range"
-                className="range-input"
-                min="5"
-                max="100"
+                min="260"
+                max="450"
                 step="5"
-                value={rangeSigmaKm}
-                style={sliderStyle(rangeSigmaKm, 5, 100)}
+                value={ispS}
+                style={sliderStyle(ispS, 260, 450)}
                 onChange={(e) => {
-                  setMissionOverride("ekf");
-                  setActiveBeat(3);
-                  setRangeSigmaKm(Number(e.target.value));
+                  activateBeat(4);
+                  setIspS(Number(e.target.value));
                 }}
               />
             </label>
-            {ekfData ? (
-              <EkfNeesChart nees={ekfData.ekf.nees} meanNees={ekfData.ekf.meanNees} />
-            ) : null}
-          </section>
 
-          {/* Beat 4: Adversarial Sabotage + Bridges */}
-          <section
-            data-beat-index="4"
-            data-active={activeBeat === 4}
-            className="essay-beat"
-            tabIndex={-1}
-            onMouseEnter={() => activateBeat(4, "ekf")}
-            onFocus={() => activateBeat(4, "ekf")}
-          >
-            <span className="beat-step">Step 05 | Honest calibration and sabotage</span>
-            <h2 className="beat-h2">What happens when a filter gets overconfident?</h2>
-            <p className="essay-prose">
-              {depthMode === "plain"
-                ? "Tell the filter that its radar measurements are 4 times more precise than reality (16x smaller variance R). Watch the 3-sigma ring shrink proportionally while real tracking errors jump out of bounds and NEES climbs past 40."
-                : "Scale the assumed measurement covariance R by 0.06 while keeping physical radar noise fixed. True estimation error leaves the overconfident 3-sigma ellipse, driving mean NEES above 40 (well above the 4.0 chi-square target)."}
-            </p>
-            <div className="glossary-row">
-              <GlossaryChip
-                term="NEES"
-                summary="Normalized Estimation Error Squared measures whether true error fits inside predicted covariance. A well-calibrated 4D state filter averages near 4.0."
-              />
-            </div>
-            <div className="cta-row">
-              <button
-                type="button"
-                className="primary-cta"
-                onClick={() => {
-                  setMissionOverride("ekf");
-                  setActiveBeat(4);
-                  setSabotageEkf((v) => !v);
-                }}
-              >
-                {sabotageEkf
-                  ? "Restore honest radar model (R x 1.0)"
-                  : "Sabotage EKF (overconfident R x 0.06)"}
-              </button>
-            </div>
+            {hohmannData ? (
+              <>
+                <div className="inline-metrics">
+                  <div className="metric-pill">
+                    <span className="stat-k">Total transfer Δv</span>
+                    <span className="stat-v">
+                      {hohmannData.transfer.totalDvKmS.toFixed(2)} km/s
+                    </span>
+                  </div>
+                  <div className="metric-pill">
+                    <span className="stat-k">Propellant mass</span>
+                    <span className="stat-v">
+                      {(hohmannData.propellantFraction * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+                <TsiolkovskyChart deltaVKmS={hohmannData.transfer.totalDvKmS} ispS={ispS} />
+              </>
+            ) : null}
 
             <div className="checkpoint-block">
               <span className="essay-prose">
-                Checkpoint: Radar observes only scalar range and bearing. How does the EKF infer
-                velocity (vx, vy)?
+                Checkpoint: Why must you carry dramatically more propellant when velocity budget Δv
+                exceeds exhaust speed v_e?
               </span>
               <button
                 type="button"
                 className="choice-btn"
                 data-state={
-                  checkChoices["check-ekf-observability"] === "jacobian" ? "correct" : undefined
+                  checkChoices["unit1-check-propellant"] === "exp" ? "correct" : undefined
                 }
-                onClick={() => answerCheck("check-ekf-observability", "jacobian")}
+                onClick={() => answerCheck("unit1-check-propellant", "exp")}
               >
-                Variational state-transition Jacobian Phi couples position residuals into velocity.
+                Initial fuel must also accelerate fuel saved for later burns, multiplying mass
+                exponentially.
               </button>
               <button
                 type="button"
                 className="choice-btn"
-                data-state={checkChoices["check-ekf-observability"] === "avg" ? "wrong" : undefined}
-                onClick={() => answerCheck("check-ekf-observability", "avg")}
+                data-state={checkChoices["unit1-check-propellant"] === "drag" ? "wrong" : undefined}
+                onClick={() => answerCheck("unit1-check-propellant", "drag")}
               >
-                Simple moving average across consecutive polar returns.
+                Interplanetary vacuum drag grows quadratically with cruise distance.
               </button>
             </div>
 
             <div className="cta-row">
-              <Link to="/sandbox" className="ghost-cta">
-                Open Sandbox
+              <Link to="/sandbox" className="primary-cta">
+                Continue to Unit 5 Preview: Radar Tracking Sandbox
               </Link>
-              <button type="button" className="rail-btn" onClick={() => void copySocraticPacket()}>
-                {copiedBanner ? "Copied Socratic Packet" : "Copy Socratic Context Packet"}
-              </button>
             </div>
-            <p className="essay-prose">
-              Cross-lab comparison:{" "}
-              <a
-                href={LAB1_CROSS_LAB_LINKS[0].url}
-                target="_blank"
-                rel="noreferrer"
-                style={{ color: "var(--accent-cyan)" }}
-              >
-                Linear Kalman tyre filtering in f1-strategy-lab
-              </a>
-            </p>
           </section>
         </div>
       </main>
@@ -789,13 +746,13 @@ export function OrbitalEssayLab() {
       <dialog
         ref={drawerRef}
         className="mastery-drawer"
-        aria-label="Mastery and self-calibration log"
+        aria-label="Unit 1 Mastery and self-calibration log"
         onClick={(ev) => {
           if (ev.target === drawerRef.current) drawerRef.current?.close();
         }}
       >
         <div className="drawer-head">
-          <h2 className="drawer-title">Mastery and Calibration</h2>
+          <h2 className="drawer-title">Unit 1 Mastery Log</h2>
           <button type="button" className="rail-btn" onClick={() => drawerRef.current?.close()}>
             Close
           </button>
@@ -804,49 +761,52 @@ export function OrbitalEssayLab() {
         <div className="mastery-list">
           <div className="mastery-item">
             <div className="slider-head">
-              <span>1A.4 Hohmann and Rocket Equation</span>
+              <span>1.1 Circular Orbit Speed Guess</span>
               <span className="slider-val">
-                Level{" "}
-                {pfCommitted ? (checkChoices["check-hohmann-propellant"] === "exp" ? 4 : 3) : 1}/5
+                {cannonCommitted
+                  ? `${predCannonSpeed} vs ${circularSpeedKmS.toFixed(2)} km/s`
+                  : "Locked"}
               </span>
             </div>
             <div className="mastery-bar-track">
               <div
                 className="mastery-bar-fill"
-                style={{
-                  width: `${((pfCommitted ? (checkChoices["check-hohmann-propellant"] === "exp" ? 4 : 3) : 1) / 5) * 100}%`,
-                }}
+                style={{ width: `${cannonCommitted ? 100 : 15}%` }}
               />
             </div>
           </div>
 
           <div className="mastery-item">
             <div className="slider-head">
-              <span>1B.3 Joseph EKF and NEES</span>
+              <span>1.4 Earth-Mars Hohmann Calibration</span>
               <span className="slider-val">
-                Level {checkChoices["check-ekf-observability"] === "jacobian" ? 4 : 2}/5
+                {marsCommitted
+                  ? `Δv off ${Math.abs((Number(predDv) || 0) - baselineHohmannDv).toFixed(2)} km/s`
+                  : "Locked"}
               </span>
-            </div>
-            <div className="mastery-bar-track">
-              <div
-                className="mastery-bar-fill"
-                style={{
-                  width: `${((checkChoices["check-ekf-observability"] === "jacobian" ? 4 : 2) / 5) * 100}%`,
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="mastery-item">
-            <div className="slider-head">
-              <span>Earth-to-Mars calibration residual</span>
-              <span className="slider-val">{pfCommitted ? "Logged" : "Locked"}</span>
             </div>
             <p className="essay-prose">
-              {pfCommitted
-                ? `Delta-v residual: |${predDv} - ${baselineHohmannDv.toFixed(3)}| = ${Math.abs((Number(predDv) || 0) - baselineHohmannDv).toFixed(2)} km/s | Flight residual: |${predDays} - ${baselineHohmannDays.toFixed(1)}| = ${Math.abs((Number(predDays) || 0) - baselineHohmannDays).toFixed(1)} days`
-                : "Commit your Step 01 prediction to measure calibration error."}
+              {marsCommitted
+                ? `Days residual: |${predDays} - ${baselineHohmannDays.toFixed(1)}| = ${Math.abs((Number(predDays) || 0) - baselineHohmannDays).toFixed(1)} days`
+                : "Commit your Chapter 04 prediction to measure estimation accuracy."}
             </p>
+          </div>
+
+          <div className="mastery-item">
+            <div className="slider-head">
+              <span>1.5 Tsiolkovsky Concept Check</span>
+              <span className="slider-val">
+                {checkChoices["unit1-check-propellant"] === "exp" ? "Mastered" : "Pending"}
+              </span>
+            </div>
+            <div className="mastery-bar-track">
+              <div
+                className="mastery-bar-fill"
+                style={{
+                  width: `${checkChoices["unit1-check-propellant"] === "exp" ? 100 : 20}%`,
+                }}
+              />
+            </div>
           </div>
         </div>
       </dialog>

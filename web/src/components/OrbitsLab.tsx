@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { OrbitsStageController, StageMission } from "../graphics/OrbitsStageController";
 import { useOrbitWorker } from "../hooks/useOrbitWorker";
 import { createLocalProgressStore } from "../lib/progressStore";
-import { LAB1_CROSS_LAB_LINKS, LAB1_SOURCES, exportSocraticMarkdown } from "../lib/socratic";
 import { OrbitalSonifier } from "../lib/sonification";
 import { useLabTheme } from "../lib/theme";
 import { EARTH, MARS } from "../physics/orbits";
@@ -49,7 +48,6 @@ export function OrbitsLab() {
   const [rangeSigmaKm, setRangeSigmaKm] = useState(25);
   const [bearingSigmaMrad, setBearingSigmaMrad] = useState(2.0);
   const [eccentricity, setEccentricity] = useState(0.25);
-  const [copiedBanner, setCopiedBanner] = useState(false);
 
   const inquiryPresets: readonly InquiryPreset[] = [
     {
@@ -205,51 +203,6 @@ export function OrbitsLab() {
     sonifierRef.current?.setEnabled(next);
   };
 
-  const copySocraticPacket = async () => {
-    const markdown = exportSocraticMarkdown({
-      labId: "lab-01-orbital-mechanics",
-      missionId: mission === "hohmann" ? "earth-mars-hohmann-budget" : "noisy-polar-orbit-ekf",
-      activeLens: mission === "hohmann" ? "space" : "ml_estimation",
-      productiveFailureCommitted: true,
-      learnerPrediction: {},
-      simulationState: {
-        target_au: targetAu,
-        isp_s: ispS,
-        eccentricity,
-        filter_r_scale: sabotageEkf ? 0.06 : 1.0,
-      },
-      groundTruth:
-        mission === "hohmann" && hohmannData
-          ? {
-              total_dv_km_s: Number(hohmannData.transfer.totalDvKmS.toFixed(4)),
-              transfer_time_days: Number(hohmannData.transfer.transferTimeDays.toFixed(1)),
-              propellant_mass_fraction: Number(hohmannData.propellantFraction.toFixed(4)),
-            }
-          : ekfData
-            ? {
-                ekf_position_rmse_km: Number(ekfData.ekf.positionRmseKm.toFixed(2)),
-                raw_position_rmse_km: Number(ekfData.ekf.rawPositionRmseKm.toFixed(2)),
-                mean_nees: Number(ekfData.ekf.meanNees.toFixed(2)),
-              }
-            : {},
-      subskills: [],
-      sources: LAB1_SOURCES,
-      crossLabLinks: LAB1_CROSS_LAB_LINKS,
-      promptQuestion:
-        mission === "hohmann"
-          ? "Analyze this transfer trajectory delta-v budget and Isp sensitivity."
-          : "Analyze EKF tracking RMSE vs NEES consistency under current sensor noise.",
-    });
-
-    try {
-      await navigator.clipboard.writeText(markdown);
-      setCopiedBanner(true);
-      window.setTimeout(() => setCopiedBanner(false), 2600);
-    } catch {
-      setCopiedBanner(false);
-    }
-  };
-
   const activePreset = inquiryPresets.find((p) => p.id === activePromptId) ?? inquiryPresets[0];
 
   return (
@@ -258,9 +211,7 @@ export function OrbitsLab() {
         <div ref={stageHostRef} className="stage-canvas-host" />
         {webGpuReady !== "ready" ? (
           <div className="stage-fallback">
-            {webGpuReady === "loading"
-              ? "Initializing Three.js WebGPU flight deck..."
-              : "WebGPU unavailable. Analytical telemetry remains active."}
+            {webGpuReady === "loading" ? "Loading 3D flight deck..." : "2D telemetry view active."}
           </div>
         ) : null}
       </div>
@@ -494,10 +445,6 @@ export function OrbitsLab() {
                 </button>
               </>
             ) : null}
-
-            <button type="button" className="rail-btn" onClick={() => void copySocraticPacket()}>
-              {copiedBanner ? "Copied" : "Socratic Packet"}
-            </button>
           </div>
         </section>
       </main>
