@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@v5
+      - name: Sync dependencies
+        run: uv sync --frozen
+      - name: Ruff format check
+        run: uv run --locked ruff format --check .
+      - name: Ruff lint
+        run: uv run --locked ruff check .
+      - name: Strict ty type check
+        run: uv run --locked ty check
+      - name: Orbit and parity tests
+        run: uv run --locked pytest -v
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Format check
+        run: pnpm run format:check
+      - name: TypeScript typecheck
+        run: pnpm run typecheck
+      - name: Oxlint check
+        run: pnpm run lint
+      - name: Orbit and parity unit tests
+        run: pnpm run test
+      - name: Build production bundle
+        run: pnpm run build
+      - name: Verify browser journey
+        working-directory: .
+        run: |
+          pw_dir="$(mktemp -d)"
+          trap 'rm -rf "$pw_dir"' EXIT
+          npm --prefix "$pw_dir" install --no-save playwright-core
+          "$pw_dir/node_modules/.bin/playwright-core" install chromium
+          PLAYWRIGHT_CORE_PATH="$pw_dir/node_modules/playwright-core" node tests/verify_web.mjs
