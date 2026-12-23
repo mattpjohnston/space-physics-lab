@@ -1470,7 +1470,8 @@ export class OrbitsStageController {
     this.assets.sunTex?.dispose();
     this.assets.skyTex?.dispose();
     this.envRenderTarget?.dispose?.();
-    this.renderer.dispose();
+    // WebGPURenderer.dispose() is async; ignore late teardown rejections on unmount.
+    void this.renderer.dispose().catch(() => {});
     if (this.renderer.domElement.parentNode === this.host) {
       this.host.removeChild(this.renderer.domElement);
     }

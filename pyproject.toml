@@ -2,17 +2,17 @@
 name = "space-physics-lab"
 version = "0.1.0"
 description = "First-principles space, physics, and scientific ML labs grounded in real mission archives"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
-    "numpy>=2.2.0",
-    "pydantic>=2.10.0",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
 ]
 
 [dependency-groups]
 dev = [
-    "pytest>=8.3.0",
-    "ruff>=0.11.0",
-    "ty>=1.0.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
 ]
 
 [tool.pytest.ini_options]
@@ -21,7 +21,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = [
