@@ -191,12 +191,10 @@ export function isValidEntryLens(val: string | undefined): val is EntryLens {
 function ObservatoryEntrance() {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitsStageController | null>(null);
-  const heroTrajectoryRef = useRef<Float64Array | null>(null);
+  const heroTrajectoryRef = useRef<ReturnType<typeof simulateLaunchTrajectory> | null>(null);
   const titleId = useId();
 
   const { isDark, toggleTheme } = useLabTheme();
-  const isDarkRef = useRef(isDark);
-  isDarkRef.current = isDark;
 
   const [lens, setLens] = useState<EntryLens>("space");
   const [stageReady, setStageReady] = useState<"loading" | "ready" | "fallback">("loading");
@@ -214,7 +212,7 @@ function ObservatoryEntrance() {
     if (!host) return;
 
     const traj = simulateLaunchTrajectory(520, 7.62, 260);
-    heroTrajectoryRef.current = traj.states;
+    heroTrajectoryRef.current = traj;
 
     void import("../graphics/OrbitsStageController")
       .then(({ OrbitsStageController }) => OrbitsStageController.mount(host))
@@ -224,17 +222,6 @@ function ObservatoryEntrance() {
           return;
         }
         ctrl.setCameraPreset({ azimuth: 0.58, polar: 1.08, radius: 3.15, panOffset: -0.45 });
-        ctrl.updateScene({
-          mission: "cannonball",
-          isDark: isDarkRef.current,
-          showGravityWell: false,
-          r1Km: EARTH.radiusKm,
-          r2Km: EARTH.radiusKm,
-          cannonballStates: traj.states,
-          cannonballOutcome: traj.outcome,
-          cannonballSpeedKmS: 7.62,
-          showHudLabels: false,
-        });
         controllerRef.current = ctrl;
         setStageReady("ready");
       })
@@ -251,16 +238,16 @@ function ObservatoryEntrance() {
 
   useEffect(() => {
     const ctrl = controllerRef.current;
-    const trajStates = heroTrajectoryRef.current;
-    if (!ctrl || !trajStates || stageReady !== "ready") return;
+    const traj = heroTrajectoryRef.current;
+    if (!ctrl || !traj || stageReady !== "ready") return;
     ctrl.updateScene({
       mission: "cannonball",
       isDark,
       showGravityWell: false,
       r1Km: EARTH.radiusKm,
       r2Km: EARTH.radiusKm,
-      cannonballStates: trajStates,
-      cannonballOutcome: "orbit",
+      cannonballStates: traj.states,
+      cannonballOutcome: traj.outcome,
       cannonballSpeedKmS: 7.62,
       showHudLabels: false,
     });
