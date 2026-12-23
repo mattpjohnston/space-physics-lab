@@ -83,7 +83,16 @@ async function stopPreview() {
 const launching = chromium.launch({ headless: true });
 try {
   const [url, browser] = await Promise.all([previewReady, launching]);
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // Reduced motion renders 3D scenes on demand (eliminating 60fps SwiftShader saturation
+  // while still mounting the real WebGPU/WebGL canvas, textures, shaders, and HUD).
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    reducedMotion: "reduce",
+  });
+  // Keep browser verification deterministic and offline-safe without external font latency.
+  await context.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, (route) =>
+    route.fulfill({ status: 200, contentType: "text/css", body: "" })
+  );
   const page = await context.newPage();
 
   const consoleErrors = [];
@@ -128,7 +137,15 @@ try {
   }
 
   await page.getByRole("button", { name: /Engineer/i }).click();
+  const engineerText = await beat0.innerText();
+  if (!engineerText.includes("sqrt(mu / r)")) {
+    throw new Error(`Engineer depth toggle did not switch prose: ${engineerText}`);
+  }
   await page.getByRole("button", { name: /Plain English/i }).click();
+  const plainText = await beat0.innerText();
+  if (!plainText.includes("mountain above Earth")) {
+    throw new Error(`Plain English depth toggle did not restore prose: ${plainText}`);
+  }
 
   await beat0.getByRole("button", { name: /Commit prediction/i }).click();
   await beat0.locator(".inline-metrics").waitFor({ timeout: 8000 });
@@ -159,16 +176,26 @@ try {
   const beat4 = page.locator('[data-beat-index="4"]');
   await beat4.scrollIntoViewIfNeeded();
   await page.locator('svg[aria-label*="Propellant"]').waitFor({ timeout: 8000 });
-  await beat4.locator(".choice-btn").first().click();
+  const correctChoice = beat4.locator(".choice-btn").first();
+  await correctChoice.click();
+  const choiceState = await correctChoice.getAttribute("data-state");
+  if (choiceState !== "correct") {
+    throw new Error(`Expected propellant checkpoint data-state="correct", got "${choiceState}"`);
+  }
 
   await assertZeroLeaks(page, "/labs/orbital-mechanics (unlocked)");
 
-  await page.getByRole("button", { name: /Mastery/i }).click();
+  const masteryBtn = page.getByRole("button", { name: /Mastery \(3\/3\)/i });
+  await masteryBtn.click();
   const drawerOpen = await page.evaluate(() =>
     Boolean(document.querySelector("dialog.mastery-drawer")?.hasAttribute("open"))
   );
   if (!drawerOpen) throw new Error("Mastery <dialog> drawer failed to open.");
   await page.locator("dialog.mastery-drawer").getByRole("button", { name: "Close" }).click();
+  const drawerStillOpen = await page.evaluate(() =>
+    Boolean(document.querySelector("dialog.mastery-drawer")?.hasAttribute("open"))
+  );
+  if (drawerStillOpen) throw new Error("Mastery <dialog> drawer failed to close.");
 
   // 3. Sandbox (/sandbox): Unit 5 Radar EKF preview + Sabotage R + theme persistence
   await page
@@ -181,12 +208,17 @@ try {
   await Promise.all([
     page.waitForFunction(
       () => {
-        const text = document.querySelector(".sandbox-dock")?.textContent ?? "";
-        return text.includes("EKF RMSE") && text.includes("Sabotage: On");
+        const dockEl = document.querySelector(".sandbox-dock");
+        const text = dockEl?.textContent ?? "";
+        const neesAlert = dockEl?.querySelector('.stat-v[data-alert="true"]');
+        return text.includes("EKF RMSE") && text.includes("Sabotage: On") && Boolean(neesAlert);
       },
       undefined,
       { timeout: 8000 }
     ),
+    page.locator('svg[aria-label*="Normalized Estimation Error Squared"]').waitFor({
+      timeout: 8000,
+    }),
     waitForFlightDeck(page),
   ]);
   const dockBox = await dock.boundingBox();
@@ -195,10 +227,96 @@ try {
   }
   await assertZeroLeaks(page, "/sandbox");
 
+  // Exercise the continuous animation loop and transition back to reduced motion.
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  );
+  const reducedHudFrame = await page.evaluate(() => {
+    const hud = document.querySelector(".stage-backdrop > canvas");
+    return hud instanceof HTMLCanvasElement ? hud.toDataURL() : "";
+  });
+  if (!reducedHudFrame) {
+    throw new Error("Missing 2D HUD overlay canvas on /sandbox.");
+  }
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // Wait for the motion-change frame to finish before checking subsequent continuous frames.
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  );
+  const firstMotionHudFrame = await page.evaluate(() => {
+    const hud = document.querySelector(".stage-backdrop > canvas");
+    return hud instanceof HTMLCanvasElement ? hud.toDataURL() : "";
+  });
+  await page.waitForFunction(
+    (prevFrame) => {
+      const hud = document.querySelector(".stage-backdrop > canvas");
+      return hud instanceof HTMLCanvasElement && hud.toDataURL() !== prevFrame;
+    },
+    firstMotionHudFrame,
+    { timeout: 6000 }
+  );
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction(
+    (expectedFrame) => {
+      const hud = document.querySelector(".stage-backdrop > canvas");
+      return hud instanceof HTMLCanvasElement && hud.toDataURL() === expectedFrame;
+    },
+    reducedHudFrame,
+    { timeout: 6000 }
+  );
+
+  // Confirm reduced-motion rendering actually stops while idle and resumes on state change.
+  const idleHudRedraws = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const hud = document.querySelector(".stage-backdrop > canvas");
+        const ctx = hud instanceof HTMLCanvasElement ? hud.getContext("2d") : null;
+        if (!ctx) {
+          resolve(-1);
+          return;
+        }
+        let redraws = 0;
+        const origClearRect = ctx.clearRect.bind(ctx);
+        ctx.clearRect = (...args) => {
+          redraws += 1;
+          return origClearRect(...args);
+        };
+        globalThis.__hudRedrawTracker = {
+          count: () => redraws,
+          restore: () => {
+            ctx.clearRect = origClearRect;
+            delete globalThis.__hudRedrawTracker;
+          },
+        };
+        let remaining = 4;
+        const step = () => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            resolve(redraws);
+          } else {
+            requestAnimationFrame(step);
+          }
+        };
+        requestAnimationFrame(step);
+      })
+  );
+  if (idleHudRedraws !== 0) {
+    throw new Error(
+      `Expected 0 reduced-motion HUD redraws while idle, observed ${idleHudRedraws}`
+    );
+  }
+
   const themeBtn = page.getByRole("button", { name: /Paper Light|Observatory Dark/i });
   const initialBtnText = await themeBtn.innerText();
   const expectedScheme = initialBtnText.includes("Paper Light") ? "light" : "dark";
   await themeBtn.click();
+
+  await page.waitForFunction(() => (globalThis.__hudRedrawTracker?.count() ?? 0) > 0, undefined, {
+    timeout: 4000,
+  });
+  await page.evaluate(() => globalThis.__hudRedrawTracker?.restore());
 
   const metaContent = await page.locator('meta[name="color-scheme"]').getAttribute("content");
   if (metaContent !== expectedScheme) {

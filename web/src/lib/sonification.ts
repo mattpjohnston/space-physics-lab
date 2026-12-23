@@ -4,6 +4,11 @@ export class OrbitalSonifier {
   private osc: OscillatorNode | null = null;
   private gain: GainNode | null = null;
   private enabled = false;
+  private lastNormalizedSpeed: number | null = null;
+
+  private targetHz(): number {
+    return this.lastNormalizedSpeed === null ? 130 : 110 + this.lastNormalizedSpeed * 190;
+  }
 
   setEnabled(next: boolean): void {
     this.enabled = next;
@@ -23,11 +28,13 @@ export class OrbitalSonifier {
       this.osc = this.ctx.createOscillator();
       this.gain = this.ctx.createGain();
       this.osc.type = "triangle";
-      this.osc.frequency.value = 130;
+      this.osc.frequency.value = this.targetHz();
       this.gain.gain.value = 0;
       this.osc.connect(this.gain);
       this.gain.connect(this.ctx.destination);
       this.osc.start();
+    } else if (this.osc && this.lastNormalizedSpeed !== null) {
+      this.osc.frequency.setTargetAtTime(this.targetHz(), this.ctx.currentTime, 0.05);
     }
 
     if (this.ctx.state === "suspended") {
@@ -39,10 +46,10 @@ export class OrbitalSonifier {
   }
 
   updateNormalizedSpeed(normSpeed: number): void {
+    if (!Number.isFinite(normSpeed)) return;
+    this.lastNormalizedSpeed = Math.min(1, Math.max(0, normSpeed));
     if (!this.enabled || !this.osc || !this.ctx) return;
-    const clamped = Math.min(1, Math.max(0, normSpeed));
-    const hz = 110 + clamped * 190;
-    this.osc.frequency.setTargetAtTime(hz, this.ctx.currentTime, 0.05);
+    this.osc.frequency.setTargetAtTime(this.targetHz(), this.ctx.currentTime, 0.05);
   }
 
   dispose(): void {

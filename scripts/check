@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+FAST=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --fast)
+      FAST=1
+      ;;
+    -h|--help)
+      echo "Usage: scripts/check [--fast]"
+      echo "  default  Run full CI-parity checks (Python, Web, build, and Playwright journey)."
+      echo "  --fast   Skip production build and Playwright browser journey for inner-loop feedback."
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+cd "$REPO_ROOT"
+
+echo "==> Python format, lint, typecheck, and tests"
+uv run --locked ruff format --check .
+uv run --locked ruff check .
+uv run --locked ty check
+uv run --locked pytest -v
+
+echo "==> Web format, typecheck, lint, and unit tests"
+(
+  cd "$REPO_ROOT/web"
+  pnpm run format:check
+  pnpm run typecheck
+  pnpm run lint
+  pnpm run test
+
+  if [[ "$FAST" -eq 0 ]]; then
+    echo "==> Web production build and browser journey"
+    pnpm run build
+    ./node_modules/.bin/playwright-core install --only-shell chromium
+    node ../tests/verify_web.mjs
+  fi
+)

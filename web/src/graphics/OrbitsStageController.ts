@@ -275,8 +275,10 @@ export class OrbitsStageController {
   private disposed = false;
   private paused = false;
   private isVisible = true;
+  private needsRender = false;
   private animProgress = 0;
   private lastTimestamp = 0;
+  private readonly reduceMotionQuery: MediaQueryList;
 
   private targetAzimuth = 0.68;
   private targetPolar = 1.04;
@@ -306,6 +308,8 @@ export class OrbitsStageController {
     this.hudCtx = hudCanvas.getContext("2d");
     this.assets = assets;
     this.onSpeedSample = onSpeedSample;
+    this.reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    this.paused = document.hidden;
 
     this.scene = new Scene();
     this.camera = new PerspectiveCamera(40, 1, 0.05, 140);
@@ -397,6 +401,7 @@ export class OrbitsStageController {
     if (typeof preset.polar === "number") this.targetPolar = preset.polar;
     if (typeof preset.radius === "number") this.targetRadius = preset.radius;
     if (typeof preset.panOffset === "number") this.targetPan = preset.panOffset;
+    this.requestRender();
   }
 
   private bindEvents(): void {
@@ -417,6 +422,7 @@ export class OrbitsStageController {
       this.lastPointerY = ev.clientY;
       this.targetAzimuth -= dx * 0.0065;
       this.targetPolar = Math.min(1.48, Math.max(0.22, this.targetPolar - dy * 0.0065));
+      this.requestRender();
     };
 
     const onPointerUp = (ev: PointerEvent) => {
@@ -431,10 +437,31 @@ export class OrbitsStageController {
       if (!ev.ctrlKey) return;
       ev.preventDefault();
       this.targetRadius = Math.min(8.5, Math.max(1.4, this.targetRadius + ev.deltaY * 0.005));
+      this.requestRender();
+    };
+
+    const syncLoopState = () => {
+      if (this.paused || !this.isVisible) {
+        if (this.rafId !== 0) {
+          window.cancelAnimationFrame(this.rafId);
+          this.rafId = 0;
+        }
+        this.lastTimestamp = 0;
+        return;
+      }
+      if (!this.reduceMotionQuery.matches || this.needsRender) {
+        this.requestRender();
+      }
     };
 
     const onVisibilityChange = () => {
       this.paused = document.hidden;
+      syncLoopState();
+    };
+
+    const onMotionChange = () => {
+      this.lastTimestamp = 0;
+      this.requestRender();
     };
 
     dom.addEventListener("pointerdown", onPointerDown);
@@ -443,6 +470,7 @@ export class OrbitsStageController {
     dom.addEventListener("pointercancel", onPointerUp);
     dom.addEventListener("wheel", onWheel, { passive: false });
     document.addEventListener("visibilitychange", onVisibilityChange);
+    this.reduceMotionQuery.addEventListener("change", onMotionChange);
 
     this.resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -455,12 +483,14 @@ export class OrbitsStageController {
         this.camera.aspect = w / h;
         this.camera.updateProjectionMatrix();
       }
+      this.requestRender();
     });
     this.resizeObserver.observe(this.host);
 
     this.intersectionObserver = new IntersectionObserver(
       (entries) => {
         this.isVisible = entries.some((e) => e.isIntersecting);
+        syncLoopState();
       },
       { threshold: 0.01 },
     );
@@ -473,6 +503,7 @@ export class OrbitsStageController {
       dom.removeEventListener("pointercancel", onPointerUp);
       dom.removeEventListener("wheel", onWheel);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      this.reduceMotionQuery.removeEventListener("change", onMotionChange);
     };
   }
 
@@ -669,6 +700,7 @@ export class OrbitsStageController {
     }
 
     this.animProgress = 0;
+    this.requestRender();
   }
 
   private buildCannonballScene(
@@ -1293,123 +1325,138 @@ export class OrbitsStageController {
     }
   }
 
+  private requestRender(): void {
+    if (this.disposed) return;
+    this.needsRender = true;
+    if (this.rafId === 0 && !this.paused && this.isVisible) {
+      this.rafId = window.requestAnimationFrame(this.onAnimationFrame);
+    }
+  }
+
   private startLoop(): void {
-    const reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    this.requestRender();
+  }
 
-    const tick = (now: number) => {
-      if (this.disposed) return;
-      this.rafId = window.requestAnimationFrame(tick);
+  private readonly onAnimationFrame = (now: number): void => {
+    this.rafId = 0;
+    if (this.disposed) return;
 
-      if (this.paused || !this.isVisible) {
-        this.lastTimestamp = now;
-        return;
-      }
+    if (this.paused || !this.isVisible) {
+      this.lastTimestamp = 0;
+      return;
+    }
 
-      const reduced = reduceMotionQuery.matches;
-      const dt = this.lastTimestamp > 0 ? Math.min(0.05, (now - this.lastTimestamp) / 1000) : 0.016;
-      this.lastTimestamp = now;
+    const reduced = this.reduceMotionQuery.matches;
+    this.needsRender = false;
+    const dt = this.lastTimestamp > 0 ? Math.min(0.05, (now - this.lastTimestamp) / 1000) : 0.016;
+    this.lastTimestamp = now;
 
-      if (!reduced) {
-        this.starPoints.rotation.y += dt * 0.006;
-        if (this.cloudShellMesh) this.cloudShellMesh.rotation.y += dt * 0.014;
-      }
-      this.updateCameraTransform(reduced ? 1.0 : 1.0 - Math.exp(-4.5 * dt));
+    if (!reduced) {
+      this.starPoints.rotation.y += dt * 0.006;
+      if (this.cloudShellMesh) this.cloudShellMesh.rotation.y += dt * 0.014;
+    }
+    this.updateCameraTransform(reduced ? 1.0 : 1.0 - Math.exp(-4.5 * dt));
 
-      let speedKmS: number | null = null;
-      let cx = 0;
-      let cy = 0;
-      let cz = 0;
-      let hasCraft = false;
+    let speedKmS: number | null = null;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    let hasCraft = false;
 
-      if (this.animPath && this.craftMesh) {
-        const count = this.animPath.length / 3;
-        if (count > 1) {
-          this.animProgress = reduced ? 0.28 : (this.animProgress + dt * 0.14) % 1.0;
-          const idx = Math.min(count - 1, Math.floor(this.animProgress * count));
-          const b = idx * 3;
-          cx = this.animPath[b];
-          cy = this.animPath[b + 1];
-          cz = this.animPath[b + 2];
-          this.craftMesh.position.set(cx, cy, cz);
+    if (this.animPath && this.craftMesh) {
+      const count = this.animPath.length / 3;
+      if (count > 1) {
+        this.animProgress = reduced ? 0.28 : (this.animProgress + dt * 0.14) % 1.0;
+        const idx = Math.min(count - 1, Math.floor(this.animProgress * count));
+        const b = idx * 3;
+        cx = this.animPath[b];
+        cy = this.animPath[b + 1];
+        cz = this.animPath[b + 2];
+        this.craftMesh.position.set(cx, cy, cz);
 
-          // Align sculpted spacecraft along flight tangent
-          const nxtIdx = Math.min(count - 1, idx + 1);
-          const prevIdx = Math.max(0, idx - 1);
-          const dx = this.animPath[nxtIdx * 3] - this.animPath[prevIdx * 3];
-          const dy = this.animPath[nxtIdx * 3 + 1] - this.animPath[prevIdx * 3 + 1];
-          const dz = this.animPath[nxtIdx * 3 + 2] - this.animPath[prevIdx * 3 + 2];
-          if (Math.hypot(dx, dy, dz) > 1e-6) {
-            this.scratchLookAt.set(cx + dx, cy + dy, cz + dz);
-            this.craftMesh.lookAt(this.scratchLookAt);
-          }
-          hasCraft = true;
+        // Align sculpted spacecraft along flight tangent
+        const nxtIdx = Math.min(count - 1, idx + 1);
+        const prevIdx = Math.max(0, idx - 1);
+        const dx = this.animPath[nxtIdx * 3] - this.animPath[prevIdx * 3];
+        const dy = this.animPath[nxtIdx * 3 + 1] - this.animPath[prevIdx * 3 + 1];
+        const dz = this.animPath[nxtIdx * 3 + 2] - this.animPath[prevIdx * 3 + 2];
+        if (Math.hypot(dx, dy, dz) > 1e-6) {
+          this.scratchLookAt.set(cx + dx, cy + dy, cz + dz);
+          this.craftMesh.lookAt(this.scratchLookAt);
+        }
+        hasCraft = true;
 
-          if (this.truthDotMesh && this.animTruthPos) {
-            this.truthDotMesh.position.set(
-              this.animTruthPos[b],
-              this.animTruthPos[b + 1],
-              this.animTruthPos[b + 2],
-            );
-          }
-          if (this.stationDotMesh && this.animStationPos) {
-            this.stationDotMesh.position.set(
-              this.animStationPos[b],
-              this.animStationPos[b + 1],
-              this.animStationPos[b + 2],
-            );
-          }
+        if (this.truthDotMesh && this.animTruthPos) {
+          this.truthDotMesh.position.set(
+            this.animTruthPos[b],
+            this.animTruthPos[b + 1],
+            this.animTruthPos[b + 2],
+          );
+        }
+        if (this.stationDotMesh && this.animStationPos) {
+          this.stationDotMesh.position.set(
+            this.animStationPos[b],
+            this.animStationPos[b + 1],
+            this.animStationPos[b + 2],
+          );
+        }
 
-          const hasMeas = this.animHasMeas ? this.animHasMeas[idx] === 1 : true;
-          this.currentHasMeasurement = hasMeas;
+        const hasMeas = this.animHasMeas ? this.animHasMeas[idx] === 1 : true;
+        this.currentHasMeasurement = hasMeas;
 
-          if (this.animSpeeds) {
-            speedKmS = this.animSpeeds[idx];
-            this.onSpeedSample?.((speedKmS - this.animSpeedMin) / this.animSpeedSpan);
-          }
+        if (this.animSpeeds) {
+          speedKmS = this.animSpeeds[idx];
+          this.onSpeedSample?.((speedKmS - this.animSpeedMin) / this.animSpeedSpan);
+        }
 
-          if (
-            this.radarBeamLine &&
-            this.radarBeamPositions &&
-            this.animRawPos &&
-            this.animStationPos
-          ) {
-            this.radarBeamLine.visible = hasMeas;
-            if (hasMeas) {
-              this.radarBeamPositions[0] = this.animStationPos[b];
-              this.radarBeamPositions[1] = this.animStationPos[b + 1];
-              this.radarBeamPositions[2] = this.animStationPos[b + 2];
-              this.radarBeamPositions[3] = this.animRawPos[b];
-              this.radarBeamPositions[4] = this.animRawPos[b + 1];
-              this.radarBeamPositions[5] = this.animRawPos[b + 2];
-              const beamAttr = this.radarBeamLine.geometry.getAttribute(
-                "position",
-              ) as BufferAttribute;
-              beamAttr.needsUpdate = true;
-            }
-          }
-
-          if (this.covDiscGroup && this.animCov) {
-            const scale = (1.0 / EKF_UNIT_KM) * 18.0;
-            const a = Math.max(0.004, this.animCov[b] * scale);
-            const bAxis = Math.max(0.004, this.animCov[b + 1] * scale);
-            const ang = this.animCov[b + 2];
-            this.covDiscGroup.position.set(cx, cy + 0.015, cz);
-            this.covDiscGroup.rotation.y = ang;
-            this.covDiscGroup.scale.set(a, 1, bAxis);
+        if (
+          this.radarBeamLine &&
+          this.radarBeamPositions &&
+          this.animRawPos &&
+          this.animStationPos
+        ) {
+          this.radarBeamLine.visible = hasMeas;
+          if (hasMeas) {
+            this.radarBeamPositions[0] = this.animStationPos[b];
+            this.radarBeamPositions[1] = this.animStationPos[b + 1];
+            this.radarBeamPositions[2] = this.animStationPos[b + 2];
+            this.radarBeamPositions[3] = this.animRawPos[b];
+            this.radarBeamPositions[4] = this.animRawPos[b + 1];
+            this.radarBeamPositions[5] = this.animRawPos[b + 2];
+            const beamAttr = this.radarBeamLine.geometry.getAttribute(
+              "position",
+            ) as BufferAttribute;
+            beamAttr.needsUpdate = true;
           }
         }
+
+        if (this.covDiscGroup && this.animCov) {
+          const scale = (1.0 / EKF_UNIT_KM) * 18.0;
+          const a = Math.max(0.004, this.animCov[b] * scale);
+          const bAxis = Math.max(0.004, this.animCov[b + 1] * scale);
+          const ang = this.animCov[b + 2];
+          this.covDiscGroup.position.set(cx, cy + 0.015, cz);
+          this.covDiscGroup.rotation.y = ang;
+          this.covDiscGroup.scale.set(a, 1, bAxis);
+        }
       }
+    }
 
-      this.renderer.render(this.scene, this.camera);
-      this.drawHudOverlay(speedKmS, cx, cy, cz, hasCraft);
-    };
+    this.renderer.render(this.scene, this.camera);
+    this.drawHudOverlay(speedKmS, cx, cy, cz, hasCraft);
 
-    this.rafId = window.requestAnimationFrame(tick);
-  }
+    // Render continuously when motion is enabled; in reduced-motion mode, stay idle until state changes.
+    if ((!reduced || this.needsRender) && this.rafId === 0) {
+      this.rafId = window.requestAnimationFrame(this.onAnimationFrame);
+    }
+  };
 
   dispose(): void {
     this.disposed = true;
-    window.cancelAnimationFrame(this.rafId);
+    if (this.rafId !== 0) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
     this.cleanupListeners();
     this.resizeObserver?.disconnect();
     this.intersectionObserver?.disconnect();
