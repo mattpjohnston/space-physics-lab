@@ -18,7 +18,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Install Python
+        run: uv python install
       - name: Sync dependencies
         run: uv sync --frozen
       - name: Ruff format check
@@ -38,9 +40,9 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
-          version: 11
+          version: 12
       - uses: actions/setup-node@v6
         with:
           node-version: "24"

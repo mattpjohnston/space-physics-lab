@@ -14,3 +14,4 @@ minimumReleaseAgeExclude:
   - '@tanstack/start-plugin-core@1.173.1'
   - '@tanstack/start-server-core@1.169.46'
   - '@tanstack/start-storage-context@1.167.42'
+  - wrangler@4.177.0
